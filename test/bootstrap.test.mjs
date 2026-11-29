@@ -376,6 +376,128 @@ impl Storage for MemoryStorage {
         'Written rule must contain 32 tools or memoreal-workflow'
       );
     });
+
+    it('deriveProjectNamespace resolves project name across Cargo.toml, pyproject.toml, package.json, go.mod, and pom.xml', () => {
+      // 1. Cargo.toml
+      const rustDir = path.join(tmpDir, 'rust-proj');
+      fs.mkdirSync(rustDir, { recursive: true });
+      fs.writeFileSync(path.join(rustDir, 'Cargo.toml'), '[package]\nname = "billing-engine"\nversion = "0.1.0"');
+      assert.equal(deriveProjectNamespace(rustDir), 'billing-engine');
+
+      // 2. pyproject.toml
+      const pyDir = path.join(tmpDir, 'py-proj');
+      fs.mkdirSync(pyDir, { recursive: true });
+      fs.writeFileSync(path.join(pyDir, 'pyproject.toml'), '[project]\nname = "voice-agent"\nversion = "0.1.0"');
+      assert.equal(deriveProjectNamespace(pyDir), 'voice-agent');
+
+      // 3. package.json with scoped name
+      const jsDir = path.join(tmpDir, 'js-proj');
+      fs.mkdirSync(jsDir, { recursive: true });
+      fs.writeFileSync(path.join(jsDir, 'package.json'), JSON.stringify({ name: '@my-org/core-auth' }));
+      assert.equal(deriveProjectNamespace(jsDir), 'my-org-core-auth');
+
+      // 4. go.mod
+      const goDir = path.join(tmpDir, 'go-proj');
+      fs.mkdirSync(goDir, { recursive: true });
+      fs.writeFileSync(path.join(goDir, 'go.mod'), 'module github.com/company/auth-service/v2\n\ngo 1.22');
+      assert.equal(deriveProjectNamespace(goDir), 'company-auth-service');
+
+      // 5. pom.xml
+      const javaDir = path.join(tmpDir, 'java-proj');
+      fs.mkdirSync(javaDir, { recursive: true });
+      fs.writeFileSync(path.join(javaDir, 'pom.xml'), '<project><artifactId>payment-processor</artifactId></project>');
+      assert.equal(deriveProjectNamespace(javaDir), 'payment-processor');
+    });
+
+    it('bootstrapProjectContext sends X-Memoreal-Client-Version, X-Memoreal-Legacy-Namespace, and X-Memoreal-Code-Project: 1 on code projects when namespace is omitted', async () => {
+      const codeDir = path.join(tmpDir, 'code-service');
+      fs.mkdirSync(codeDir, { recursive: true });
+      fs.writeFileSync(path.join(codeDir, 'Cargo.toml'), '[package]\nname = "telecom-voice"\nversion = "1.0.0"');
+      fs.writeFileSync(path.join(codeDir, 'README.md'), '# Telecom Voice Docs');
+
+      const requests = [];
+      const mockFetch = async (url, options) => {
+        requests.push({ url, options, body: JSON.parse(options.body) });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true }),
+        };
+      };
+
+      const result = await bootstrapProjectContext({
+        projectDir: codeDir,
+        apiUrl: 'https://memoreal.kolivri.com',
+        apiKey: 'mem_key_migration_test',
+        fetchImpl: mockFetch,
+        writeIdeRules: false,
+      });
+
+      assert.equal(result.success, true);
+      assert.equal(result.namespace, 'telecom-voice');
+      assert.ok(result.legacyNamespace, 'legacyNamespace must be returned');
+
+      assert.ok(requests.length > 0);
+      for (const req of requests) {
+        assert.equal(req.options.headers['X-Memoreal-Client-Version'], '1.1.0');
+        assert.equal(req.options.headers['User-Agent'], '@kolivri/memoreal-mcp/1.1.0');
+        assert.equal(req.options.headers['X-Memoreal-Code-Project'], '1');
+        assert.ok(req.options.headers['X-Memoreal-Legacy-Namespace']);
+        assert.notEqual(req.options.headers['X-Memoreal-Legacy-Namespace'], 'telecom-voice');
+        assert.equal(req.body.namespace, 'telecom-voice');
+      }
+    });
+
+    it('bootstrapProjectContext does NOT send migration headers when explicit namespace is provided or in non-code directories', async () => {
+      // Case 1: explicit namespace
+      const codeDir = path.join(tmpDir, 'code-service-2');
+      fs.mkdirSync(codeDir, { recursive: true });
+      fs.writeFileSync(path.join(codeDir, 'package.json'), JSON.stringify({ name: 'my-code-svc' }));
+      fs.writeFileSync(path.join(codeDir, 'README.md'), '# Readme');
+
+      const explicitRequests = [];
+      const mockFetchExplicit = async (url, options) => {
+        explicitRequests.push({ url, options });
+        return { ok: true, status: 200, json: async () => ({}) };
+      };
+
+      await bootstrapProjectContext({
+        projectDir: codeDir,
+        apiUrl: 'https://memoreal.kolivri.com',
+        apiKey: 'mem_key_test',
+        namespace: 'explicit-namespace',
+        fetchImpl: mockFetchExplicit,
+      });
+
+      assert.ok(explicitRequests.length > 0);
+      assert.equal(explicitRequests[0].options.headers['X-Memoreal-Client-Version'], '1.1.0');
+      assert.equal(explicitRequests[0].options.headers['X-Memoreal-Legacy-Namespace'], undefined);
+      assert.equal(explicitRequests[0].options.headers['X-Memoreal-Code-Project'], undefined);
+
+      // Case 2: non-code scratch directory
+      const scratchDir = path.join(tmpDir, 'scratch-notes');
+      fs.mkdirSync(scratchDir, { recursive: true });
+      fs.writeFileSync(path.join(scratchDir, 'notes.txt'), 'Meeting notes');
+
+      const scratchRequests = [];
+      const mockFetchScratch = async (url, options) => {
+        scratchRequests.push({ url, options });
+        return { ok: true, status: 200, json: async () => ({}) };
+      };
+
+      const scratchRes = await bootstrapProjectContext({
+        projectDir: scratchDir,
+        apiUrl: 'https://memoreal.kolivri.com',
+        apiKey: 'mem_key_test',
+        fetchImpl: mockFetchScratch,
+      });
+
+      assert.equal(scratchRes.legacyNamespace, undefined);
+      if (scratchRequests.length > 0) {
+        assert.equal(scratchRequests[0].options.headers['X-Memoreal-Legacy-Namespace'], undefined);
+        assert.equal(scratchRequests[0].options.headers['X-Memoreal-Code-Project'], undefined);
+      }
+    });
   });
 
   describe('runLocalCodeIntelFallback (all 16 tools)', () => {

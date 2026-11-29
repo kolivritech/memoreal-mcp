@@ -1,12 +1,18 @@
 import test, { describe, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { join, basename } from "node:path"
 import { tmpdir } from "node:os"
+import http from "node:http"
 
 import {
   deriveNamespace,
+  derivePathNamespace,
+  sanitizeLogicalNamespace,
+  resolveOpenCodeNamespaceInfo,
   resolveCloudConfig,
+  fetchSessionStartContext,
+  MEMOREAL_CLIENT_VERSION,
   buildReadSuffix,
   buildWriteSuffix,
   buildEditSuffix,
@@ -367,6 +373,401 @@ describe("WS-1: Windows Backslash & Linux XDG_CONFIG_HOME Support in OpenCode Ho
       await hooks["execute.after"](readEvent)
       assert.match(readEvent.result.content, /\[memoreal-recall-doc\]/)
       assert.match(readEvent.result.content, /namespace: D-work-repo/)
+    })
+  })
+
+  describe("Atomic Changes 1 & 2: Standalone 32-Ecosystem Manifest Namespace & Migration Headers (WS-1)", () => {
+    test("resolveOpenCodeNamespaceInfo extracts normalized manifest names across ecosystems", () => {
+      // 1. Node package.json with scope
+      const nodeDir = makeTempDir("memoreal-node-")
+      writeFileSync(
+        join(nodeDir, "package.json"),
+        JSON.stringify({ name: "@myorg/payments-api", version: "1.0.0" }),
+        "utf8"
+      )
+      const nodeInfo = resolveOpenCodeNamespaceInfo(nodeDir)
+      assert.equal(nodeInfo.isCodeProject, true)
+      assert.equal(nodeInfo.namespace, "myorg-payments-api")
+      assert.equal(deriveNamespace(nodeDir), "myorg-payments-api")
+      assert.equal(typeof nodeInfo.legacyNamespace, "string")
+
+      // 2. Rust Cargo.toml with [package] section
+      const rustDir = makeTempDir("memoreal-rust-")
+      writeFileSync(
+        join(rustDir, "Cargo.toml"),
+        '[package]\nname = "rust-billing-engine"\nversion = "0.1.0"\n[dependencies]\nserde = "1.0"\n',
+        "utf8"
+      )
+      const rustInfo = resolveOpenCodeNamespaceInfo(rustDir)
+      assert.equal(rustInfo.isCodeProject, true)
+      assert.equal(rustInfo.namespace, "rust-billing-engine")
+      assert.equal(deriveNamespace(rustDir), "rust-billing-engine")
+
+      // 3. Python pyproject.toml
+      const pyDir = makeTempDir("memoreal-py-")
+      writeFileSync(
+        join(pyDir, "pyproject.toml"),
+        '[project]\nname = "ai-voice-agent"\nversion = "2.0.0"\n',
+        "utf8"
+      )
+      const pyInfo = resolveOpenCodeNamespaceInfo(pyDir)
+      assert.equal(pyInfo.isCodeProject, true)
+      assert.equal(pyInfo.namespace, "ai-voice-agent")
+
+      // 4. Go go.mod with v3 suffix
+      const goDir = makeTempDir("memoreal-go-")
+      writeFileSync(
+        join(goDir, "go.mod"),
+        "module github.com/user/micro-service/v3\n\ngo 1.22\n",
+        "utf8"
+      )
+      const goInfo = resolveOpenCodeNamespaceInfo(goDir)
+      assert.equal(goInfo.isCodeProject, true)
+      assert.equal(goInfo.namespace, "user-micro-service")
+
+      // 5. Maven pom.xml with <parent> trap
+      const mavenDir = makeTempDir("memoreal-maven-")
+      writeFileSync(
+        join(mavenDir, "pom.xml"),
+        `<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.2.0</version>
+  </parent>
+  <groupId>com.example</groupId>
+  <artifactId>order-service</artifactId>
+  <version>1.0.0</version>
+</project>`,
+        "utf8"
+      )
+      const mavenInfo = resolveOpenCodeNamespaceInfo(mavenDir)
+      assert.equal(mavenInfo.isCodeProject, true)
+      assert.equal(mavenInfo.namespace, "order-service")
+
+      // 6. .memoreal-namespace override
+      const customDir = makeTempDir("memoreal-custom-")
+      writeFileSync(join(customDir, "package.json"), '{"name":"ignored-by-override"}', "utf8")
+      writeFileSync(join(customDir, ".memoreal-namespace"), "custom-override-slug\n", "utf8")
+      const customInfo = resolveOpenCodeNamespaceInfo(customDir)
+      assert.equal(customInfo.isCodeProject, true)
+      assert.equal(customInfo.namespace, "custom-override-slug")
+    })
+
+    test("resolveOpenCodeNamespaceInfo handles generic starter names and falls back to git remote", () => {
+      const gitRepoDir = makeTempDir("memoreal-git-generic-")
+      writeFileSync(join(gitRepoDir, "package.json"), JSON.stringify({ name: "app" }), "utf8")
+      const gitDir = join(gitRepoDir, ".git")
+      mkdirSync(gitDir, { recursive: true })
+      writeFileSync(
+        join(gitDir, "config"),
+        '[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = git@github.com:myorg/real-project.git\n',
+        "utf8"
+      )
+      const info = resolveOpenCodeNamespaceInfo(gitRepoDir)
+      assert.equal(info.isCodeProject, true)
+      assert.equal(info.namespace, "real-project")
+    })
+
+    test("resolveOpenCodeNamespaceInfo resolves external git worktrees via commondir back to main repo root", () => {
+      const mainRepoDir = makeTempDir("memoreal-main-repo-")
+      writeFileSync(
+        join(mainRepoDir, "package.json"),
+        JSON.stringify({ name: "main-monorepo-app" }),
+        "utf8"
+      )
+      const mainGitDir = join(mainRepoDir, ".git")
+      const worktreeGitDir = join(mainGitDir, "worktrees", "feat-wt")
+      mkdirSync(worktreeGitDir, { recursive: true })
+      writeFileSync(join(worktreeGitDir, "commondir"), "../..\n", "utf8")
+
+      const extWtDir = makeTempDir("memoreal-ext-worktree-")
+      writeFileSync(join(extWtDir, ".git"), `gitdir: ${worktreeGitDir}\n`, "utf8")
+
+      const wtInfo = resolveOpenCodeNamespaceInfo(extWtDir)
+      assert.equal(wtInfo.isCodeProject, true)
+      assert.equal(wtInfo.namespace, "main-monorepo-app")
+    })
+
+    test("resolveOpenCodeNamespaceInfo treats empty non-code scratch dirs and non-existent paths as non-code", () => {
+      // Empty scratch directory
+      const scratchDir = makeTempDir("memoreal-scratch-")
+      const scratchInfo = resolveOpenCodeNamespaceInfo(scratchDir)
+      assert.equal(scratchInfo.isCodeProject, false)
+      assert.equal(scratchInfo.legacyNamespace, null)
+      assert.equal(scratchInfo.namespace, derivePathNamespace(scratchDir))
+
+      // Scratch folder with only notes.txt stays non-code
+      const notesDir = makeTempDir("scratch-notes-")
+      writeFileSync(join(notesDir, "notes.txt"), "Meeting notes from today\n", "utf8")
+      const notesInfo = resolveOpenCodeNamespaceInfo(notesDir)
+      assert.equal(notesInfo.isCodeProject, false)
+      assert.equal(notesInfo.legacyNamespace, null)
+      assert.equal(notesInfo.namespace, derivePathNamespace(notesDir))
+
+      // Synthetic non-existent path
+      const syntheticPath = "C:\\Users\\bob\\scratch\\.worktrees\\w1"
+      const synthInfo = resolveOpenCodeNamespaceInfo(syntheticPath)
+      assert.equal(synthInfo.isCodeProject, false)
+      assert.equal(synthInfo.legacyNamespace, null)
+      assert.equal(synthInfo.namespace, "C-Users-bob-scratch")
+      assert.equal(deriveNamespace(syntheticPath), "C-Users-bob-scratch")
+    })
+
+    test("resolveOpenCodeNamespaceInfo handles manifest-less git and git-less C/Python code projects", () => {
+      // 1. Manifest-less git repo
+      const gitRepoDir = makeTempDir("acme-firmware-git-")
+      mkdirSync(join(gitRepoDir, ".git"), { recursive: true })
+      writeFileSync(join(gitRepoDir, "main.c"), "int main() { return 0; }\n", "utf8")
+      const gitInfo = resolveOpenCodeNamespaceInfo(gitRepoDir)
+      assert.equal(gitInfo.isCodeProject, true)
+      assert.equal(gitInfo.namespace, sanitizeLogicalNamespace(basename(gitRepoDir)))
+      assert.equal(gitInfo.legacyNamespace, derivePathNamespace(gitRepoDir))
+
+      // 2. Git-less C project from deep subfolder (src/drivers)
+      const baseDir = makeTempDir("acme-firmware-")
+      const subDir = join(baseDir, "src", "drivers")
+      mkdirSync(subDir, { recursive: true })
+      writeFileSync(join(baseDir, "Makefile"), "all:\n\tgcc -o fw src/main.c\n", "utf8")
+      writeFileSync(join(baseDir, "src", "main.c"), "int main() {}\n", "utf8")
+      writeFileSync(join(subDir, "sensor.c"), "void init_sensor() {}\n", "utf8")
+
+      const deepInfo = resolveOpenCodeNamespaceInfo(subDir)
+      assert.equal(deepInfo.isCodeProject, true)
+      assert.equal(deepInfo.namespace, sanitizeLogicalNamespace(basename(baseDir)))
+      assert.equal(deepInfo.legacyNamespace, derivePathNamespace(baseDir))
+
+      // 3. Git-less Python project
+      const pyBaseDir = makeTempDir("voice-telecom-")
+      const pySubDir = join(pyBaseDir, "app", "handlers")
+      mkdirSync(pySubDir, { recursive: true })
+      writeFileSync(join(pyBaseDir, "CLAUDE.md"), "# Voice Telecom System\n", "utf8")
+      writeFileSync(join(pySubDir, "call.py"), "def handle_call(): pass\n", "utf8")
+
+      const pyDeepInfo = resolveOpenCodeNamespaceInfo(pySubDir)
+      assert.equal(pyDeepInfo.isCodeProject, true)
+      assert.equal(pyDeepInfo.namespace, sanitizeLogicalNamespace(basename(pyBaseDir)))
+      assert.equal(pyDeepInfo.legacyNamespace, derivePathNamespace(pyBaseDir))
+    })
+
+    test("resolveOpenCodeNamespaceInfo regression: on-disk opencode worktrees, TOML/Zig/Swift traps, and non-code siblings", () => {
+      // A. On-disk <fakeHome>/.local/share/opencode/worktree/id1/wt1 following .git commondir back to <fakeHome>/Projects/kolivri-api
+      const fakeHome = makeTempDir("fake-home-")
+      const mainRepoDir = join(fakeHome, "Projects", "kolivri-api")
+      mkdirSync(mainRepoDir, { recursive: true })
+      writeFileSync(
+        join(mainRepoDir, "package.json"),
+        JSON.stringify({ name: "kolivri-api-service" }),
+        "utf8"
+      )
+      const mainGitDir = join(mainRepoDir, ".git")
+      const wtGitDir = join(mainGitDir, "worktrees", "wt1")
+      mkdirSync(wtGitDir, { recursive: true })
+      writeFileSync(join(wtGitDir, "commondir"), "../..\n", "utf8")
+
+      const opencodeWtDir = join(fakeHome, ".local", "share", "opencode", "worktree", "id1", "wt1")
+      mkdirSync(opencodeWtDir, { recursive: true })
+      writeFileSync(join(opencodeWtDir, ".git"), `gitdir: ${wtGitDir}\n`, "utf8")
+
+      const opencodeWtInfo = resolveOpenCodeNamespaceInfo(opencodeWtDir)
+      assert.equal(opencodeWtInfo.isCodeProject, true)
+      assert.equal(opencodeWtInfo.namespace, "kolivri-api-service")
+      assert.equal(opencodeWtInfo.legacyNamespace, derivePathNamespace(mainRepoDir))
+
+      // B. Cargo.toml with authors = ["Alice"] array field above name = "..."
+      const cargoTrapDir = makeTempDir("cargo-trap-")
+      writeFileSync(
+        join(cargoTrapDir, "Cargo.toml"),
+        '[package]\nauthors = ["Alice", "Bob"]\nname = "cargo-authors-trap"\nversion = "0.1.0"\n',
+        "utf8"
+      )
+      const cargoTrapInfo = resolveOpenCodeNamespaceInfo(cargoTrapDir)
+      assert.equal(cargoTrapInfo.isCodeProject, true)
+      assert.equal(cargoTrapInfo.namespace, "cargo-authors-trap")
+
+      // C. Zig build.zig.zon with .@"zig-core" and .dependencies trap
+      const zigDir = makeTempDir("zig-trap-")
+      writeFileSync(
+        join(zigDir, "build.zig.zon"),
+        `.{\n    .name = .@"zig-core",\n    .version = "0.11.0",\n    .dependencies = .{\n        .zap = .{\n            .url = "...",\n        },\n    },\n}\n`,
+        "utf8"
+      )
+      const zigInfo = resolveOpenCodeNamespaceInfo(zigDir)
+      assert.equal(zigInfo.isCodeProject, true)
+      assert.equal(zigInfo.namespace, "zig-core")
+
+      // D. Swift Package.swift with helper name: trap and comments
+      const swiftDir = makeTempDir("swift-trap-")
+      writeFileSync(
+        join(swiftDir, "Package.swift"),
+        `// swift-tools-version: 5.9\n/* Header comment with name: "fake" */\nimport PackageDescription\n\nlet package = Package(\n    name: "swift-network-kit",\n    products: [\n        .library(name: "helper", targets: ["helper"])\n    ]\n)\n`,
+        "utf8"
+      )
+      const swiftInfo = resolveOpenCodeNamespaceInfo(swiftDir)
+      assert.equal(swiftInfo.isCodeProject, true)
+      assert.equal(swiftInfo.namespace, "swift-network-kit")
+
+      // E. Non-code sibling <tmp>/workspace/scratch-notes and <tmp>/Projects/meeting-notes with CLAUDE.md in parent
+      const parentProjects = makeTempDir("custom-parent-projects-")
+      writeFileSync(join(parentProjects, "CLAUDE.md"), "# Guidelines for all projects\n", "utf8")
+      mkdirSync(join(parentProjects, ".claude"), { recursive: true })
+
+      const meetingNotes = join(parentProjects, "meeting-notes")
+      mkdirSync(meetingNotes, { recursive: true })
+      writeFileSync(join(meetingNotes, "notes.txt"), "Discussed architecture\n", "utf8")
+
+      const notesInfo = resolveOpenCodeNamespaceInfo(meetingNotes)
+      assert.equal(notesInfo.isCodeProject, false)
+      assert.equal(notesInfo.legacyNamespace, null)
+      assert.equal(notesInfo.namespace, derivePathNamespace(meetingNotes))
+    })
+
+    test("fetchSessionStartContext sends X-Memoreal-Legacy-Namespace, X-Memoreal-Client-Version: 1.1.0, and User-Agent", async () => {
+      const codeRepoDir = makeTempDir("memoreal-code-fetch-")
+      writeFileSync(
+        join(codeRepoDir, "package.json"),
+        JSON.stringify({ name: "cloud-migrated-service" }),
+        "utf8"
+      )
+
+      let receivedHealthHeaders = null
+      let receivedContextHeaders = null
+      let receivedContextBody = null
+
+      const server = http.createServer((req, res) => {
+        if (req.method === "GET" && req.url === "/v1/health") {
+          receivedHealthHeaders = req.headers
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ status: "healthy" }))
+          return
+        }
+        if (req.method === "POST" && req.url === "/v1/memories/context") {
+          receivedContextHeaders = req.headers
+          let rawBody = ""
+          req.on("data", (chunk) => {
+            rawBody += chunk
+          })
+          req.on("end", () => {
+            try {
+              receivedContextBody = JSON.parse(rawBody)
+            } catch {}
+            res.writeHead(200, { "Content-Type": "text/plain" })
+            res.end("mock cloud memories context")
+          })
+          return
+        }
+        res.writeHead(404)
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+
+      const mockHome = makeTempDir("memoreal-fetch-home-")
+      const cfgDir = join(mockHome, ".memoreal")
+      mkdirSync(cfgDir, { recursive: true })
+      writeFileSync(
+        join(cfgDir, "config.env"),
+        `MEMOREAL_API_KEY=test_valid_key_111\nMEMOREAL_API_URL=http://127.0.0.1:${port}\n`,
+        "utf8"
+      )
+
+      try {
+        const out = await fetchSessionStartContext(codeRepoDir, mockHome)
+        assert.match(out, /\[memoreal-session-start\] namespace=cloud-migrated-service/)
+        assert.match(out, /mock cloud memories context/)
+
+        // Health call assertions
+        assert.ok(receivedHealthHeaders)
+        assert.equal(receivedHealthHeaders["x-memoreal-client-version"], "1.1.0")
+        assert.equal(receivedHealthHeaders["user-agent"], `@kolivri/memoreal-mcp/${MEMOREAL_CLIENT_VERSION}`)
+
+        // Context call assertions
+        assert.ok(receivedContextHeaders)
+        assert.equal(receivedContextHeaders["x-memoreal-client-version"], "1.1.0")
+        assert.equal(receivedContextHeaders["user-agent"], `@kolivri/memoreal-mcp/${MEMOREAL_CLIENT_VERSION}`)
+        assert.equal(receivedContextHeaders["x-memoreal-code-project"], "1")
+        assert.equal(
+          receivedContextHeaders["x-memoreal-legacy-namespace"],
+          derivePathNamespace(codeRepoDir)
+        )
+
+        // Body assertions
+        assert.ok(receivedContextBody)
+        assert.equal(receivedContextBody.namespace, "cloud-migrated-service")
+        assert.equal(receivedContextBody.legacy_namespace, derivePathNamespace(codeRepoDir))
+        assert.equal(receivedContextBody.token_budget, 4096)
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+
+    test("fetchSessionStartContext suppresses migration headers for non-code scratch directories", async () => {
+      const scratchDir = makeTempDir("memoreal-scratch-fetch-")
+
+      let receivedContextHeaders = null
+      let receivedContextBody = null
+
+      const server = http.createServer((req, res) => {
+        if (req.method === "GET" && req.url === "/v1/health") {
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ status: "healthy" }))
+          return
+        }
+        if (req.method === "POST" && req.url === "/v1/memories/context") {
+          receivedContextHeaders = req.headers
+          let rawBody = ""
+          req.on("data", (chunk) => {
+            rawBody += chunk
+          })
+          req.on("end", () => {
+            try {
+              receivedContextBody = JSON.parse(rawBody)
+            } catch {}
+            res.writeHead(200, { "Content-Type": "text/plain" })
+            res.end("mock scratch context")
+          })
+          return
+        }
+        res.writeHead(404)
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+
+      const mockHome = makeTempDir("memoreal-scratch-home-")
+      const cfgDir = join(mockHome, ".memoreal")
+      mkdirSync(cfgDir, { recursive: true })
+      writeFileSync(
+        join(cfgDir, "config.env"),
+        `MEMOREAL_API_KEY=test_valid_key_222\nMEMOREAL_API_URL=http://127.0.0.1:${port}\n`,
+        "utf8"
+      )
+
+      try {
+        const out = await fetchSessionStartContext(scratchDir, mockHome)
+        const expectedScratchNs = derivePathNamespace(scratchDir)
+        assert.match(out, new RegExp(`\\[memoreal-session-start\\] namespace=${expectedScratchNs}`))
+
+        assert.ok(receivedContextHeaders)
+        assert.equal(receivedContextHeaders["x-memoreal-client-version"], "1.1.0")
+        assert.equal(receivedContextHeaders["x-memoreal-legacy-namespace"], undefined)
+        assert.equal(receivedContextHeaders["x-memoreal-code-project"], undefined)
+
+        assert.ok(receivedContextBody)
+        assert.equal(receivedContextBody.namespace, expectedScratchNs)
+        assert.equal(receivedContextBody.legacy_namespace, undefined)
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
     })
   })
 })

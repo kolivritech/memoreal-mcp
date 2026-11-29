@@ -5,8 +5,11 @@
 # so worktrees (and submodule worktrees nested under them) share the parent project's namespace.
 # Usage: NS=$(memoria-ns)
 DIR="$(dirname "$0")"
-if [ -x "$DIR/memoreal-ns" ]; then
+if [ -f "$DIR/memoreal-ns" ]; then
     exec "$DIR/memoreal-ns" "$@"
+fi
+if { [ -z "$1" ] || [ -d "$1" ] || [ "$1" = "--json" ]; } && command -v node >/dev/null 2>&1 && [ -f "$DIR/memoreal-ns.mjs" ]; then
+    exec node "$DIR/memoreal-ns.mjs" "$@"
 fi
 P=$(printf '%s' "${1:-$PWD}" | tr '\\' '/')
 case "$P" in
@@ -14,9 +17,10 @@ case "$P" in
     */.claude/worktrees/*) P="${P%%/.claude/worktrees/*}" ;;
     */.opencode/worktrees/*) P="${P%%/.opencode/worktrees/*}" ;;
     */.codex/worktrees/*) P="${P%%/.codex/worktrees/*}" ;;
+    */.cursor/worktrees/*) P="${P%%/.cursor/worktrees/*}" ;;
+    */.local/share/opencode/worktree/*/*) P="${P%%/.local/share/opencode/worktree/*}" ;;
 esac
 case "$P" in
     ?*/) P=$(printf '%s' "$P" | sed 's|/*$||') ;;
 esac
 printf '%s' "$P" | sed -e 's|^\([A-Za-z]\):/*|\1-|' -e 's|[:/]|-|g'
-

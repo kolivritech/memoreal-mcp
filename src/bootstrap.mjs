@@ -3,6 +3,11 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolveEffectiveApiKey, resolveEffectiveApiUrl } from './config-store.mjs';
+import {
+  resolveProjectNamespaceInfo,
+  deriveNamespaceCrossOs,
+  MEMOREAL_CLIENT_VERSION,
+} from '../bin/memoreal-ns.mjs';
 
 export const PROJECT_MARKERS = [
   'CLAUDE.md',
@@ -335,17 +340,7 @@ export function deriveProjectNamespace(projectDir, explicitNamespace) {
   const rawDir = projectDir
     ? (typeof projectDir === 'string' && /^[a-zA-Z]:[\\/]/.test(projectDir) ? projectDir : path.resolve(projectDir))
     : process.cwd();
-  const gitRoot = resolveGitRoot(rawDir);
-  let p = stripWorktreeSuffix(rawDir.replace(/\\/g, '/'));
-  if (gitRoot && gitRoot !== rawDir) {
-    const strippedGitRoot = stripWorktreeSuffix(gitRoot.replace(/\\/g, '/'));
-    p = strippedGitRoot || p;
-  }
-  if (p.length > 1 && !/^[a-zA-Z]:\/$/.test(p)) p = p.replace(/\/+$/, '');
-  if (/^[a-zA-Z]:/.test(p)) p = p.replace(/^([a-zA-Z]):\/*/, '$1-');
-  p = p.replace(/:\//g, '-').replace(/:/g, '-').replace(/\//g, '-');
-  p = p.replace(/^org:+/, '');
-  return p;
+  return resolveProjectNamespaceInfo(rawDir, undefined, {}).namespace;
 }
 
 export function hasProjectMarkers(projectDir) {
@@ -1484,15 +1479,22 @@ export async function bootstrapProjectContext({
   writeIdeRules = false,
 } = {}) {
   const targetDir = path.resolve(projectDir);
-  const resolvedNamespace = deriveProjectNamespace(targetDir, namespace);
+  const nsInfo = resolveProjectNamespaceInfo(targetDir, namespace, {});
+  const resolvedNamespace = nsInfo.namespace;
   const effectiveApiUrl = resolveEffectiveApiUrl(apiUrl);
   const effectiveApiKey = resolveEffectiveApiKey(apiKey, { apiUrl: effectiveApiUrl });
 
   const headers = {
     'Content-Type': 'application/json',
+    'X-Memoreal-Client-Version': MEMOREAL_CLIENT_VERSION,
+    'User-Agent': `@kolivri/memoreal-mcp/${MEMOREAL_CLIENT_VERSION}`,
   };
   if (effectiveApiKey) {
     headers.Authorization = `Bearer ${effectiveApiKey}`;
+  }
+  if (!namespace && nsInfo.isCodeProject && nsInfo.legacyNamespace && nsInfo.legacyNamespace !== nsInfo.namespace) {
+    headers['X-Memoreal-Legacy-Namespace'] = nsInfo.legacyNamespace;
+    headers['X-Memoreal-Code-Project'] = '1';
   }
 
   // 1. Import markdown documentation & rules
@@ -1706,6 +1708,7 @@ export async function bootstrapProjectContext({
     success: true,
     bootstrapped: true,
     namespace: resolvedNamespace,
+    ...(nsInfo.legacyNamespace ? { legacyNamespace: nsInfo.legacyNamespace } : {}),
     docsImported: importedDocs,
     docs_imported: importedDocs.length,
     importedCount: importedDocs.length,

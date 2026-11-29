@@ -1,7 +1,20 @@
 import { execFileSync } from "node:child_process"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
-import { homedir } from "node:os"
+import {
+  readFileSync,
+  statSync,
+  lstatSync,
+  existsSync,
+  readdirSync,
+  openSync,
+  readSync,
+  closeSync,
+  realpathSync,
+} from "node:fs"
+import { join, resolve, dirname, basename, isAbsolute, relative, sep } from "node:path"
+import { homedir, tmpdir } from "node:os"
+import { createHash } from "node:crypto"
+
+export const MEMOREAL_CLIENT_VERSION = "1.1.0"
 
 export const ONBOARDING_WIZARD_PROMPT =
   'Polite Onboarding Action: Invite the user in chat to connect their free Memoreal account (1,000 free API calls & memories) in 1 click by calling the connect_account tool (opens Chrome OAuth automatically, zero copy-paste), or share https://memoreal.kolivri.com/connect?tool=opencode (terminal wizard: npx -y @kolivri/memoreal-mcp setup). Never ask the user to paste their raw API key into chat.\n\n' +
@@ -77,13 +90,15 @@ const PLAN_PATH_REGEX =
 const SYSTEM_SKILL_PATH_REGEX =
   /([/\\]\.claude[/\\]plugins[/\\]|[/\\]\.claude[/\\]skills[/\\]|[/\\]\.agents[/\\]skills[/\\]|[/\\]\.config[/\\]opencode[/\\]|[/\\]opencode[/\\]skills[/\\]|[/\\]opencode[/\\]plugins[/\\])/
 
-export function deriveNamespace(cwd) {
+export function derivePathNamespace(cwd) {
   let p = (cwd || process.cwd()).replace(/\\/g, "/")
   p = p
+    .replace(/\/\.local\/share\/opencode\/worktree\/[^/]+\/[^/]+(?:\/.*)?$/, "")
     .replace(/\/\.worktrees(?:\/.*)?$/, "")
     .replace(/\/\.claude\/worktrees(?:\/.*)?$/, "")
     .replace(/\/\.opencode\/worktrees(?:\/.*)?$/, "")
     .replace(/\/\.codex\/worktrees(?:\/.*)?$/, "")
+    .replace(/\/\.cursor\/worktrees(?:\/.*)?$/, "")
   if (p.length > 1 && !/^[a-zA-Z]:\/$/.test(p)) {
     p = p.replace(/\/+$/, "")
   }
@@ -91,6 +106,1058 @@ export function deriveNamespace(cwd) {
     p = p.replace(/^([a-zA-Z]):\/*/, "$1-")
   }
   return p.replace(/[:/]/g, "-")
+}
+
+export function sanitizeLogicalNamespace(raw) {
+  if (typeof raw !== "string") return ""
+  let s = raw.trim()
+  if (/^wing:[a-z0-9_-]+$/i.test(s)) {
+    return s.toLowerCase()
+  }
+  s = s.replace(/^(?:[:/]*org:)+/i, "")
+  if (s.startsWith("@")) {
+    s = s.replace(/^@([^/]+)\/(.+)$/, "$1-$2")
+  }
+  s = s.replace(/[^A-Za-z0-9._-]+/g, "-")
+  s = s.replace(/^[-.]+|[-.]+$/g, "")
+  s = s.toLowerCase()
+  if (s.length > 128) {
+    const hash = createHash("sha256").update(s).digest("hex").slice(0, 8)
+    s = s.slice(0, 119) + "-" + hash
+  }
+  return s
+}
+
+const GENERIC_MANIFEST_NAMES = new Set([
+  "app",
+  "my-app",
+  "myapp",
+  "vite-project",
+  "server",
+  "client",
+  "api",
+  "web",
+  "frontend",
+  "backend",
+  "root",
+  "monorepo",
+  "workspace",
+  "main",
+  "__main__",
+  "laravel-laravel",
+  "laravel/laravel",
+  "symfony-skeleton",
+  "example",
+  "starter",
+  "template",
+  "demo",
+  "sample",
+  "test",
+  "tests",
+  "core",
+  "base",
+  "src",
+])
+
+const BUILD_ROOT_MARKERS = new Set([
+  "Makefile",
+  "GNUmakefile",
+  "BSDmakefile",
+  "Justfile",
+  "Taskfile.yml",
+  "Taskfile.yaml",
+  "Dockerfile",
+  "docker-compose.yml",
+  "docker-compose.yaml",
+  "compose.yml",
+  "compose.yaml",
+  "Vagrantfile",
+  "Procfile",
+  "compile_commands.json",
+])
+
+const LAYOUT_SUBDIRS = new Set([
+  "src",
+  "lib",
+  "include",
+  "cmd",
+  "internal",
+  "pkg",
+  "app",
+  "crates",
+  "packages",
+  "test",
+  "tests",
+  "bin",
+])
+
+const VCS_MARKER_DIRS = [".git", ".hg", ".svn", ".jj"]
+
+function getStopDirs() {
+  const dirs = new Set()
+  const rawList = [homedir(), tmpdir(), "/tmp", "/var/tmp", "/private/tmp"]
+  for (const d of rawList) {
+    if (!d) continue
+    try {
+      dirs.add(resolve(d))
+    } catch {}
+    try {
+      dirs.add(realpathSync(d))
+    } catch {}
+  }
+  return dirs
+}
+
+function findNearestCodeRoot(resolvedStart, stopDirs) {
+  if (stopDirs.has(resolvedStart)) return null
+
+  // 1. If resolvedStart itself has a BUILD_ROOT_MARKERS file OR a child src/lib/include/cmd/internal directory containing files
+  try {
+    const entries = readdirSync(resolvedStart, { withFileTypes: true })
+    const hasBuildFile = entries.some(
+      (ent) => ent.isFile() && BUILD_ROOT_MARKERS.has(ent.name)
+    )
+    if (hasBuildFile) return resolvedStart
+
+    const hasLayoutDir = entries.some((ent) => {
+      if (!ent.isDirectory()) return false
+      const lower = ent.name.toLowerCase()
+      if (["src", "lib", "include", "cmd", "internal"].includes(lower)) {
+        try {
+          return readdirSync(join(resolvedStart, ent.name)).length > 0
+        } catch {
+          return false
+        }
+      }
+      return false
+    })
+    if (hasLayoutDir) return resolvedStart
+  } catch {
+    return null
+  }
+
+  // 2. Otherwise, if resolvedStart is inside a LAYOUT_SUBDIRS subtree, climb to parent of outermost LAYOUT_SUBDIRS segment
+  let curr = resolvedStart
+  let layoutAncestorParent = null
+  while (true) {
+    const parent = dirname(curr)
+    if (!parent || parent === curr || stopDirs.has(parent)) break
+    const base = basename(curr).toLowerCase()
+    if (LAYOUT_SUBDIRS.has(base)) {
+      layoutAncestorParent = parent
+    }
+    curr = parent
+  }
+  if (layoutAncestorParent) {
+    return layoutAncestorParent
+  }
+
+  // 3. Otherwise, if resolvedStart itself contains CODE_FILE_EXT source files
+  try {
+    const entries = readdirSync(resolvedStart, { withFileTypes: true })
+    const hasSourceFile = entries.some(
+      (ent) => ent.isFile() && CODE_FILE_EXT.test(ent.name)
+    )
+    if (hasSourceFile) return resolvedStart
+  } catch {}
+
+  return null
+}
+
+function readSmallText(filePath, maxBytes = 65536) {
+  try {
+    const st = lstatSync(filePath)
+    if (st.isSymbolicLink() || !st.isFile()) return null
+    const size = Math.min(st.size, maxBytes)
+    if (size === 0) return ""
+    const buf = Buffer.alloc(size)
+    const fd = openSync(filePath, "r")
+    try {
+      readSync(fd, buf, 0, size, 0)
+    } finally {
+      closeSync(fd)
+    }
+    return buf.toString("utf8")
+  } catch {
+    return null
+  }
+}
+
+function parseJsonc(text) {
+  if (!text) return null
+  try {
+    const stripped = text
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "")
+    return JSON.parse(stripped)
+  } catch {
+    return null
+  }
+}
+
+function resolveCanonicalProjectRoot(startDir) {
+  if (!startDir || typeof startDir !== "string") return null
+  let dir
+  try {
+    const st = statSync(startDir)
+    if (!st.isDirectory()) return null
+    dir = resolve(startDir)
+  } catch {
+    return null
+  }
+
+  const stopDirs = getStopDirs()
+  const norm = dir.replace(/\\/g, "/")
+  const opencodeWtMatch = norm.match(/^(.*?\/\.local\/share\/opencode\/worktree\/[^/]+)/)
+  if (opencodeWtMatch && opencodeWtMatch[1]) {
+    try {
+      stopDirs.add(resolve(opencodeWtMatch[1]))
+      stopDirs.add(realpathSync(opencodeWtMatch[1]))
+    } catch {}
+  } else {
+    const wtMatch = norm.match(/^(.*?)(\/\.(?:worktrees|claude\/worktrees|opencode\/worktrees|codex\/worktrees|cursor\/worktrees)(?:\/.*)?)$/)
+    if (wtMatch && wtMatch[1]) {
+      try {
+        if (statSync(wtMatch[1]).isDirectory()) {
+          dir = resolve(wtMatch[1])
+        }
+      } catch {}
+    }
+  }
+
+  const resolvedStart = dir
+  let scanDir = dir
+  let gitRoot = null
+  let monorepoRoot = null
+  let manifestRoot = null
+
+  const MONOREPO_MARKERS = [
+    "pnpm-workspace.yaml",
+    "nx.json",
+    "turbo.json",
+    "lerna.json",
+    "rush.json",
+    "go.work",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "cabal.project",
+    "stack.yaml",
+    "MODULE.bazel",
+    "pants.toml",
+  ]
+
+  while (true) {
+    if (stopDirs.has(scanDir)) break
+
+    // Check VCS markers
+    for (const vcs of VCS_MARKER_DIRS) {
+      const vcsPath = join(scanDir, vcs)
+      try {
+        const st = lstatSync(vcsPath)
+        if (st.isDirectory()) {
+          gitRoot = scanDir
+        } else if (vcs === ".git" && st.isFile()) {
+          const text = readSmallText(vcsPath, 4096) || ""
+          const m = text.match(/^\s*gitdir:\s*(.+)$/m)
+          if (m) {
+            let gitDir = m[1].trim()
+            if (!isAbsolute(gitDir)) {
+              gitDir = resolve(scanDir, gitDir)
+            }
+            const commonPath = join(gitDir, "commondir")
+            if (existsSync(commonPath)) {
+              let commonDir = (readSmallText(commonPath, 1024) || "").trim()
+              if (commonDir) {
+                if (!isAbsolute(commonDir)) {
+                  commonDir = resolve(gitDir, commonDir)
+                }
+                gitRoot = dirname(commonDir)
+              }
+            } else {
+              if (basename(gitDir) === ".git") {
+                gitRoot = dirname(gitDir)
+              } else if (gitDir.includes("/worktrees/") || gitDir.includes("\\worktrees\\")) {
+                const mainGit = gitDir.replace(/[/\\]worktrees[/\\][^/\\]+$/, "")
+                gitRoot = dirname(mainGit)
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+
+    // Check monorepo workspace markers
+    for (const marker of MONOREPO_MARKERS) {
+      if (existsSync(join(scanDir, marker))) {
+        monorepoRoot = scanDir
+        break
+      }
+    }
+    if (existsSync(join(scanDir, ".moon", "workspace.yml"))) {
+      monorepoRoot = scanDir
+    }
+    const cargoPath = join(scanDir, "Cargo.toml")
+    if (existsSync(cargoPath)) {
+      const cargoText = readSmallText(cargoPath, 16384) || ""
+      if (/(?:^|\r?\n)\s*\[workspace\]/.test(cargoText)) {
+        monorepoRoot = scanDir
+      }
+    }
+    try {
+      const files = readdirSync(scanDir)
+      if (files.some((f) => /\.slnx?$/i.test(f))) {
+        monorepoRoot = scanDir
+      }
+    } catch {}
+
+    // Check manifestRoot
+    if (
+      existsSync(join(scanDir, ".memoreal-namespace")) ||
+      existsSync(join(scanDir, ".memoria-namespace")) ||
+      extractManifestProjectName(scanDir)
+    ) {
+      manifestRoot = scanDir
+    }
+
+    const parent = dirname(scanDir)
+    if (!parent || parent === scanDir) break
+    if (stopDirs.has(parent)) break
+    scanDir = parent
+  }
+
+  if (gitRoot) {
+    let checkMonorepo = gitRoot
+    while (checkMonorepo && !stopDirs.has(checkMonorepo)) {
+      for (const marker of MONOREPO_MARKERS) {
+        if (existsSync(join(checkMonorepo, marker))) {
+          monorepoRoot = checkMonorepo
+          break
+        }
+      }
+      if (existsSync(join(checkMonorepo, ".moon", "workspace.yml"))) {
+        monorepoRoot = checkMonorepo
+      }
+      const cargoPath = join(checkMonorepo, "Cargo.toml")
+      if (existsSync(cargoPath)) {
+        const cargoText = readSmallText(cargoPath, 16384) || ""
+        if (/(?:^|\r?\n)\s*\[workspace\]/.test(cargoText)) {
+          monorepoRoot = checkMonorepo
+        }
+      }
+      const p = dirname(checkMonorepo)
+      if (!p || p === checkMonorepo || stopDirs.has(p)) break
+      checkMonorepo = p
+    }
+  }
+
+  let nearestCodeRoot = null
+  if (!monorepoRoot && !gitRoot && !manifestRoot) {
+    nearestCodeRoot = findNearestCodeRoot(resolvedStart, stopDirs)
+  }
+
+  const root = monorepoRoot || gitRoot || manifestRoot || nearestCodeRoot || dir
+  const hasCode = Boolean(monorepoRoot || gitRoot || manifestRoot || nearestCodeRoot)
+  return { canonicalRoot: root, hasCode }
+}
+
+function extractGitRemoteSlug(rootDir) {
+  let gitDir = join(rootDir, ".git")
+  try {
+    const st = lstatSync(gitDir)
+    if (st.isFile()) {
+      const text = readSmallText(gitDir, 4096) || ""
+      const m = text.match(/^\s*gitdir:\s*(.+)$/m)
+      if (m) {
+        let p = m[1].trim()
+        if (!isAbsolute(p)) p = resolve(rootDir, p)
+        gitDir = p
+      }
+    }
+  } catch {
+    return null
+  }
+
+  let configPath = join(gitDir, "config")
+  if (!existsSync(configPath)) {
+    const commonPath = join(gitDir, "commondir")
+    if (existsSync(commonPath)) {
+      let commonDir = (readSmallText(commonPath, 1024) || "").trim()
+      if (commonDir) {
+        if (!isAbsolute(commonDir)) commonDir = resolve(gitDir, commonDir)
+        configPath = join(commonDir, "config")
+      }
+    }
+  }
+
+  const configText = readSmallText(configPath, 16384)
+  if (!configText) return null
+
+  const originMatch = configText.match(/(?:^|\r?\n)\s*\[remote\s+"origin"\]([\s\S]*?)(?=(?:\r?\n\s*\[|$))/)
+  if (originMatch) {
+    const m = originMatch[1].match(/(?:^|\r?\n)\s*url\s*=\s*([^\r\n]+)/)
+    if (m) {
+      let url = m[1].trim()
+      url = url.replace(/\.git$/i, "").replace(/\/+$/, "")
+      const lastPart = url.split(/[/:\\]/).filter(Boolean).pop()
+      if (lastPart) {
+        const sanitized = sanitizeLogicalNamespace(lastPart)
+        if (sanitized && !GENERIC_MANIFEST_NAMES.has(sanitized)) {
+          return sanitized
+        }
+      }
+    }
+  }
+  return null
+}
+
+function extractManifestProjectName(dir) {
+  if (!dir) return null
+
+  // 1. .memoreal-namespace or .memoria-namespace
+  for (const fn of [".memoreal-namespace", ".memoria-namespace"]) {
+    const memNs = readSmallText(join(dir, fn), 1024)
+    if (memNs && memNs.trim()) {
+      const sanitized = sanitizeLogicalNamespace(memNs.trim())
+      if (sanitized) return sanitized
+    }
+  }
+
+  // 2. package.json
+  const pkgText = readSmallText(join(dir, "package.json"), 32768)
+  if (pkgText) {
+    try {
+      const j = JSON.parse(pkgText)
+      if (j?.name && typeof j.name === "string") {
+        const s = sanitizeLogicalNamespace(j.name)
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    } catch {}
+  }
+
+  // 3. deno.json / deno.jsonc
+  for (const fn of ["deno.json", "deno.jsonc"]) {
+    const txt = readSmallText(join(dir, fn), 16384)
+    if (txt) {
+      const j = parseJsonc(txt)
+      if (j?.name && typeof j.name === "string") {
+        const s = sanitizeLogicalNamespace(j.name)
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    }
+  }
+
+  // 4. jsr.json / jsr.jsonc
+  for (const fn of ["jsr.json", "jsr.jsonc"]) {
+    const txt = readSmallText(join(dir, fn), 16384)
+    if (txt) {
+      const j = parseJsonc(txt)
+      if (j?.name && typeof j.name === "string") {
+        const s = sanitizeLogicalNamespace(j.name)
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    }
+  }
+
+  // 5. Cargo.toml [package] name
+  const cargoText = readSmallText(join(dir, "Cargo.toml"), 32768)
+  if (cargoText) {
+    const pkgSectionMatch = cargoText.match(/(?:^|\r?\n)\s*\[package\]([\s\S]*?)(?=(?:\r?\n\s*\[|$))/)
+    if (pkgSectionMatch) {
+      const m = pkgSectionMatch[1].match(/(?:^|\r?\n)\s*name\s*=\s*["']([^"']+)["']/)
+      if (m) {
+        const s = sanitizeLogicalNamespace(m[1])
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    }
+  }
+
+  // 6. pyproject.toml [project], [tool.poetry], [tool.flit.metadata]
+  const pyprojText = readSmallText(join(dir, "pyproject.toml"), 32768)
+  if (pyprojText) {
+    const secMatch = pyprojText.match(/(?:^|\r?\n)\s*\[(project|tool\.poetry|tool\.flit\.metadata)\]([\s\S]*?)(?=(?:\r?\n\s*\[|$))/)
+    if (secMatch) {
+      const m = secMatch[2].match(/(?:^|\r?\n)\s*(?:name|module)\s*=\s*["']([^"']+)["']/)
+      if (m) {
+        const s = sanitizeLogicalNamespace(m[1])
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    }
+  }
+
+  // 7. setup.cfg [metadata] name
+  const setupCfg = readSmallText(join(dir, "setup.cfg"), 16384)
+  if (setupCfg) {
+    const secMatch = setupCfg.match(/(?:^|\r?\n)\s*\[metadata\]([\s\S]*?)(?=(?:\r?\n\s*\[|$))/)
+    if (secMatch) {
+      const m = secMatch[1].match(/(?:^|\r?\n)\s*name\s*=\s*([^\r\n#;]+)/)
+      if (m) {
+        const s = sanitizeLogicalNamespace(m[1].trim())
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    }
+  }
+
+  // 8. setup.py
+  const setupPy = readSmallText(join(dir, "setup.py"), 16384)
+  if (setupPy) {
+    const m = setupPy.match(/\bname\s*=\s*['"]([^'"]+)['"]/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 9. go.mod
+  const goMod = readSmallText(join(dir, "go.mod"), 8192)
+  if (goMod) {
+    const m = goMod.match(/^\s*module\s+([^\s\r\n]+)/m)
+    if (m) {
+      let rawMod = m[1].trim()
+      rawMod = rawMod.replace(/\/v\d+(?:\.\d+)*$/, "")
+      rawMod = rawMod.replace(/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9._-]+\//, "")
+      const s = sanitizeLogicalNamespace(rawMod)
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 10. settings.gradle / settings.gradle.kts
+  for (const fn of ["settings.gradle", "settings.gradle.kts"]) {
+    const txt = readSmallText(join(dir, fn), 16384)
+    if (txt) {
+      const m = txt.match(/rootProject\.name\s*=\s*['"]([^'"]+)['"]/)
+      if (m) {
+        const s = sanitizeLogicalNamespace(m[1])
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    }
+  }
+
+  // 11. pom.xml (<parent>-stripped)
+  const pomXml = readSmallText(join(dir, "pom.xml"), 32768)
+  if (pomXml) {
+    let stripped = pomXml.replace(/<!--[\s\S]*?-->/g, "")
+    stripped = stripped.replace(/<parent>[\s\S]*?<\/parent>/gi, "")
+    stripped = stripped.replace(/<(?:dependencies|dependencyManagement|build|profiles)>[\s\S]*?<\/(?:dependencies|dependencyManagement|build|profiles)>/gi, "")
+    const m = stripped.match(/<artifactId>\s*([^<\s]+)\s*<\/artifactId>/i)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 12. *.slnx / *.sln / *.*proj / *.gemspec / *.cabal / *.nimble / *.podspec / *.opam / *.rockspec
+  try {
+    const files = readdirSync(dir)
+    const slnFile = files.find((f) => /\.slnx?$/i.test(f))
+    if (slnFile) {
+      const s = sanitizeLogicalNamespace(slnFile.replace(/\.slnx?$/i, ""))
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+    const projFiles = files.filter((f) => /\.(?:csproj|fsproj|vbproj)$/i.test(f))
+    if (projFiles.length > 0) {
+      const nonTest = projFiles.filter((f) => !/(?:tests?|\.tests?)\.(?:csproj|fsproj|vbproj)$/i.test(f))
+      const chosen = nonTest[0] || projFiles[0]
+      const projText = readSmallText(join(dir, chosen), 16384) || ""
+      const m = projText.match(/<(?:PackageId|AssemblyName)>\s*([^<\s]+)\s*<\//i)
+      const rawName = m ? m[1] : chosen.replace(/\.[^.]+$/, "")
+      const s = sanitizeLogicalNamespace(rawName)
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+    const gemFile = files.find((f) => /\.gemspec$/i.test(f))
+    if (gemFile) {
+      const gemText = readSmallText(join(dir, gemFile), 8192) || ""
+      const m = gemText.match(/\.name\s*=\s*['"]([^'"]+)['"]/)
+      const s = sanitizeLogicalNamespace(m ? m[1] : gemFile.replace(/\.gemspec$/i, ""))
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+    const cabalFile = files.find((f) => /\.cabal$/i.test(f))
+    if (cabalFile) {
+      const cabalText = readSmallText(join(dir, cabalFile), 8192) || ""
+      const m = cabalText.match(/(?:^|\r?\n)\s*name\s*:\s*([A-Za-z0-9._-]+)/i)
+      const s = sanitizeLogicalNamespace(m ? m[1] : cabalFile.replace(/\.cabal$/i, ""))
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+    const nimbleFile = files.find((f) => /\.nimble$/i.test(f))
+    if (nimbleFile) {
+      const nimbleText = readSmallText(join(dir, nimbleFile), 8192) || ""
+      const m = nimbleText.match(/(?:^|\r?\n)\s*(?:packageName|name)\s*=\s*["']([^"']+)["']/)
+      const s = sanitizeLogicalNamespace(m ? m[1] : nimbleFile.replace(/\.nimble$/i, ""))
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+    const podFile = files.find((f) => /\.podspec$/i.test(f))
+    if (podFile) {
+      const podText = readSmallText(join(dir, podFile), 8192) || ""
+      const m = podText.match(/\.name\s*=\s*['"]([^'"]+)['"]/)
+      const s = sanitizeLogicalNamespace(m ? m[1] : podFile.replace(/\.podspec$/i, ""))
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+    const opamFile = files.find((f) => /\.opam$/i.test(f))
+    if (opamFile) {
+      const s = sanitizeLogicalNamespace(opamFile.replace(/\.opam$/i, ""))
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+    const rockFile = files.find((f) => /\.rockspec$/i.test(f))
+    if (rockFile) {
+      const rockText = readSmallText(join(dir, rockFile), 8192) || ""
+      const m = rockText.match(/(?:^|\r?\n)\s*package\s*=\s*['"]([^'"]+)['"]/)
+      const s = sanitizeLogicalNamespace(m ? m[1] : rockFile.replace(/\.[^.]+$/, ""))
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  } catch {}
+
+  // 13. module.yaml with product:
+  const modYaml = readSmallText(join(dir, "module.yaml"), 8192)
+  if (modYaml) {
+    const m = modYaml.match(/(?:^|\r?\n)\s*product\s*:\s*['"]?([A-Za-z0-9._-]+)['"]?/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 14. build.sbt
+  const sbt = readSmallText(join(dir, "build.sbt"), 16384)
+  if (sbt) {
+    const m = sbt.match(/(?:^|\r?\n)\s*name\s*:=\s*["']([^"']+)["']/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 15. vcpkg.json
+  const vcpkg = readSmallText(join(dir, "vcpkg.json"), 16384)
+  if (vcpkg) {
+    try {
+      const j = JSON.parse(vcpkg)
+      if (j?.name) {
+        const s = sanitizeLogicalNamespace(j.name)
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    } catch {}
+  }
+
+  // 16. conanfile.py
+  const conan = readSmallText(join(dir, "conanfile.py"), 16384)
+  if (conan) {
+    const m = conan.match(/(?:^|\r?\n)\s*name\s*=\s*["']([^"']+)["']/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 17. MODULE.bazel / WORKSPACE
+  for (const fn of ["MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel"]) {
+    const bazel = readSmallText(join(dir, fn), 16384)
+    if (bazel) {
+      const m = bazel.match(/(?:module|workspace)\s*\(\s*name\s*=\s*["']([^"']+)["']/)
+      if (m) {
+        const s = sanitizeLogicalNamespace(m[1])
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    }
+  }
+
+  // 18. xmake.lua
+  const xmake = readSmallText(join(dir, "xmake.lua"), 16384)
+  if (xmake) {
+    const m = xmake.match(/set_project\s*\(\s*["']([^"']+)["']\)/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 19. CMakeLists.txt
+  const cmake = readSmallText(join(dir, "CMakeLists.txt"), 16384)
+  if (cmake) {
+    const m = cmake.match(/project\s*\(\s*([A-Za-z0-9._-]+)/i)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 20. meson.build
+  const meson = readSmallText(join(dir, "meson.build"), 8192)
+  if (meson) {
+    const m = meson.match(/project\s*\(\s*['"]([^'"]+)['"]/i)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 21. Package.swift (strip comments first)
+  const swift = readSmallText(join(dir, "Package.swift"), 16384)
+  if (swift) {
+    const stripped = swift
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "")
+    const m = stripped.match(/\bPackage\s*\([\s\S]*?\bname\s*:\s*["']([^"']+)["']/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 22. pubspec.yaml
+  const pubspec = readSmallText(join(dir, "pubspec.yaml"), 8192)
+  if (pubspec) {
+    const m = pubspec.match(/(?:^|\r?\n)\s*name\s*:\s*['"]?([A-Za-z0-9._-]+)['"]?/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 23. composer.json
+  const composer = readSmallText(join(dir, "composer.json"), 16384)
+  if (composer) {
+    try {
+      const j = JSON.parse(composer)
+      if (j?.name && typeof j.name === "string") {
+        const s = sanitizeLogicalNamespace(j.name)
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    } catch {}
+  }
+
+  // 24. Rails config/application.rb
+  const railsApp = readSmallText(join(dir, "config", "application.rb"), 16384)
+  if (railsApp) {
+    const m = railsApp.match(/(?:^|\r?\n)\s*module\s+([A-Za-z0-9_]+)/)
+    if (m && m[1] !== "Rails") {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 25. Erlang src/*.app.src
+  try {
+    const srcDir = join(dir, "src")
+    if (existsSync(srcDir)) {
+      const sFiles = readdirSync(srcDir)
+      const appSrc = sFiles.find((f) => /\.app\.src$/i.test(f))
+      if (appSrc) {
+        const txt = readSmallText(join(srcDir, appSrc), 8192) || ""
+        const m = txt.match(/\{application,\s*([a-zA-Z0-9_]+)/)
+        if (m) {
+          const s = sanitizeLogicalNamespace(m[1])
+          if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+        }
+      }
+    }
+  } catch {}
+
+  // 26. package.yaml
+  const hpack = readSmallText(join(dir, "package.yaml"), 16384)
+  if (hpack) {
+    const m = hpack.match(/(?:^|\r?\n)\s*name\s*:\s*['"]?([A-Za-z0-9._-]+)['"]?/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 27. mix.exs
+  const mix = readSmallText(join(dir, "mix.exs"), 16384)
+  if (mix) {
+    const m = mix.match(/app\s*:\s*(?::([a-zA-Z0-9_]+)|['"]([^'"]+)['"])/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1] || m[2])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 28. dune-project
+  const dune = readSmallText(join(dir, "dune-project"), 8192)
+  if (dune) {
+    const m = dune.match(/\(name\s+([A-Za-z0-9._-]+)\)/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 29. project.clj
+  const clj = readSmallText(join(dir, "project.clj"), 8192)
+  if (clj) {
+    const m = clj.match(/\(defproject\s+([^\s/]+)(?:\/([^\s]+))?/)
+    if (m) {
+      const raw = m[2] ? `${m[1]}-${m[2]}` : m[1]
+      const s = sanitizeLogicalNamespace(raw)
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 30. build.zig.zon (split before .dependencies=)
+  const zig = readSmallText(join(dir, "build.zig.zon"), 8192)
+  if (zig) {
+    const beforeDeps = zig.split(/\.dependencies\s*=/)[0] || zig
+    const m = beforeDeps.match(/\.name\s*=\s*(?:\.@["']([^"']+)["']|@["']([^"']+)["']|["']([^"']+)["']|\.([a-zA-Z0-9_-]+))/)
+    if (m) {
+      const raw = m[1] || m[2] || m[3] || m[4]
+      const s = sanitizeLogicalNamespace(raw)
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 31. Project.toml / JuliaProject.toml
+  for (const fn of ["Project.toml", "JuliaProject.toml"]) {
+    const julia = readSmallText(join(dir, fn), 8192)
+    if (julia) {
+      const beforeSec = julia.split(/(?:^|\r?\n)\s*\[/)[0] || julia
+      const m = beforeSec.match(/(?:^|\r?\n)\s*name\s*=\s*["']([^"']+)["']/)
+      if (m) {
+        const s = sanitizeLogicalNamespace(m[1])
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    }
+  }
+
+  // 32. DESCRIPTION (requires Version: or Title:)
+  const rDesc = readSmallText(join(dir, "DESCRIPTION"), 8192)
+  if (rDesc && /(?:^|\r?\n)(?:Version|Title)\s*:/m.test(rDesc)) {
+    const m = rDesc.match(/(?:^|\r?\n)Package\s*:\s*([A-Za-z0-9._-]+)/m)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 33. Chart.yaml
+  const chart = readSmallText(join(dir, "Chart.yaml"), 8192)
+  if (chart) {
+    const m = chart.match(/(?:^|\r?\n)\s*name\s*:\s*['"]?([A-Za-z0-9._-]+)['"]?/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 34. build.gradle / build.gradle.kts
+  for (const fn of ["build.gradle", "build.gradle.kts"]) {
+    const txt = readSmallText(join(dir, fn), 16384)
+    if (txt) {
+      const m = txt.match(/(?:archivesBaseName|applicationId|namespace)\s*=\s*['"]([^'"]+)['"]/)
+      if (m) {
+        const s = sanitizeLogicalNamespace(m[1])
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    }
+  }
+
+  // 35. META.json / dist.ini / Makefile.PL (Perl)
+  const metaJson = readSmallText(join(dir, "META.json"), 16384)
+  if (metaJson) {
+    try {
+      const j = JSON.parse(metaJson)
+      if (j?.name) {
+        const s = sanitizeLogicalNamespace(j.name)
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    } catch {}
+  }
+  const distIni = readSmallText(join(dir, "dist.ini"), 8192)
+  if (distIni) {
+    const m = distIni.match(/(?:^|\r?\n)\s*name\s*=\s*([^\r\n#;]+)/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1].trim())
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+  const makefilePl = readSmallText(join(dir, "Makefile.PL"), 8192)
+  if (makefilePl) {
+    const m = makefilePl.match(/NAME\s*=>\s*['"]([^'"]+)['"]/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 36. gleam.toml
+  const gleam = readSmallText(join(dir, "gleam.toml"), 8192)
+  if (gleam) {
+    const m = gleam.match(/(?:^|\r?\n)\s*name\s*=\s*["']([^"']+)["']/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 37. shard.yml
+  const shard = readSmallText(join(dir, "shard.yml"), 8192)
+  if (shard) {
+    const m = shard.match(/(?:^|\r?\n)\s*name\s*:\s*['"]?([A-Za-z0-9._-]+)['"]?/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 38. v.mod
+  const vmod = readSmallText(join(dir, "v.mod"), 8192)
+  if (vmod) {
+    const m = vmod.match(/(?:^|\r?\n)\s*name\s*:\s*['"]?([^'",\r\n]+)['"]?/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1].trim())
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  // 39. dub.json
+  const dub = readSmallText(join(dir, "dub.json"), 8192)
+  if (dub) {
+    try {
+      const j = JSON.parse(dub)
+      if (j?.name) {
+        const s = sanitizeLogicalNamespace(j.name)
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    } catch {}
+  }
+
+  // 40. elm.json
+  const elm = readSmallText(join(dir, "elm.json"), 8192)
+  if (elm) {
+    try {
+      const j = JSON.parse(elm)
+      if (j?.name) {
+        const s = sanitizeLogicalNamespace(j.name)
+        if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+      }
+    } catch {}
+  }
+
+  // 41. galaxy.yml
+  const galaxy = readSmallText(join(dir, "galaxy.yml"), 8192)
+  if (galaxy) {
+    const m = galaxy.match(/(?:^|\r?\n)\s*name\s*:\s*['"]?([A-Za-z0-9._-]+)['"]?/)
+    if (m) {
+      const s = sanitizeLogicalNamespace(m[1])
+      if (s && !GENERIC_MANIFEST_NAMES.has(s)) return s
+    }
+  }
+
+  return null
+}
+
+function hasGitMarker(dir) {
+  let scanDir = dir
+  while (true) {
+    if (existsSync(join(scanDir, ".git"))) return true
+    const parent = dirname(scanDir)
+    if (!parent || parent === scanDir) break
+    scanDir = parent
+  }
+  return false
+}
+
+export function resolveOpenCodeNamespaceInfo(cwd) {
+  const targetDir = cwd || process.cwd()
+  let isDir = false
+  let resolvedTarget = null
+  try {
+    const st = statSync(targetDir)
+    if (st.isDirectory()) {
+      isDir = true
+      resolvedTarget = resolve(targetDir)
+    }
+  } catch {}
+
+  if (!isDir || !resolvedTarget) {
+    return {
+      namespace: derivePathNamespace(targetDir),
+      legacyNamespace: null,
+      isCodeProject: false,
+    }
+  }
+
+  const { canonicalRoot, hasCode } = resolveCanonicalProjectRoot(resolvedTarget)
+  const legacyNamespace = derivePathNamespace(canonicalRoot)
+
+  // 1. Check .memoreal-namespace then .memoria-namespace in canonicalRoot
+  for (const fn of [".memoreal-namespace", ".memoria-namespace"]) {
+    const memNs = readSmallText(join(canonicalRoot, fn), 1024)
+    if (memNs && memNs.trim()) {
+      const s = sanitizeLogicalNamespace(memNs.trim())
+      if (s) {
+        return {
+          namespace: s,
+          legacyNamespace,
+          isCodeProject: true,
+        }
+      }
+    }
+  }
+
+  // 2. Check process.env.MEMOREAL_NAMESPACE || process.env.MEMORIA_NAMESPACE
+  const envNs = (process.env.MEMOREAL_NAMESPACE || process.env.MEMORIA_NAMESPACE || "").trim()
+  if (envNs && envNs.toLowerCase() !== "default") {
+    const s = sanitizeLogicalNamespace(envNs)
+    if (s) {
+      return {
+        namespace: s,
+        legacyNamespace,
+        isCodeProject: true,
+      }
+    }
+  }
+
+  // 3. Extract manifest project name
+  let projectName = extractManifestProjectName(canonicalRoot)
+  if (!projectName && canonicalRoot !== resolvedTarget) {
+    projectName = extractManifestProjectName(resolvedTarget)
+  }
+
+  if (projectName) {
+    return {
+      namespace: projectName,
+      legacyNamespace,
+      isCodeProject: true,
+    }
+  }
+
+  // 4. When hasCode is true (even WITHOUT .git and WITHOUT a manifest!)
+  const isCode = Boolean(hasCode || hasGitMarker(resolvedTarget))
+
+  if (isCode) {
+    const gitRemoteSlug = extractGitRemoteSlug(canonicalRoot)
+    if (gitRemoteSlug) {
+      return {
+        namespace: gitRemoteSlug,
+        legacyNamespace,
+        isCodeProject: true,
+      }
+    }
+
+    const folderSlug = sanitizeLogicalNamespace(basename(canonicalRoot))
+    if (folderSlug) {
+      return {
+        namespace: folderSlug,
+        legacyNamespace,
+        isCodeProject: true,
+      }
+    }
+
+    return {
+      namespace: legacyNamespace,
+      legacyNamespace,
+      isCodeProject: true,
+    }
+  }
+
+  return {
+    namespace: derivePathNamespace(targetDir),
+    legacyNamespace: null,
+    isCodeProject: false,
+  }
+}
+
+export function deriveNamespace(cwd) {
+  return resolveOpenCodeNamespaceInfo(cwd).namespace
 }
 
 function gitOutput(cwd, args) {
@@ -206,7 +1273,8 @@ export async function fetchSessionStartContext(cwd, homeDir) {
     return ONBOARDING_WIZARD_PROMPT
   }
 
-  const ns = deriveNamespace(cwd)
+  const nsInfo = resolveOpenCodeNamespaceInfo(cwd)
+  const ns = nsInfo.namespace
   const branch = gitOutput(cwd, ["branch", "--show-current"])
   const recent = gitOutput(cwd, ["log", "--oneline", "-3"]).replace(/\n+/g, "; ")
   const changed = gitOutput(cwd, ["diff", "--name-only", "HEAD"]).replace(/\n+/g, ", ")
@@ -221,7 +1289,24 @@ export async function fetchSessionStartContext(cwd, homeDir) {
     query += `, context for ${gitParts.join(", ")}`
   }
 
-  const authHeaders = { Authorization: `Bearer ${apiKey}` }
+  const authHeaders = {
+    Authorization: `Bearer ${apiKey}`,
+    "X-Memoreal-Client-Version": MEMOREAL_CLIENT_VERSION,
+    "User-Agent": `@kolivri/memoreal-mcp/${MEMOREAL_CLIENT_VERSION}`,
+  }
+
+  const contextHeaders = {
+    "Content-Type": "application/json",
+    ...authHeaders,
+  }
+
+  const postBody = { namespace: ns, query, token_budget: 4096 }
+
+  if (nsInfo.isCodeProject && nsInfo.legacyNamespace && nsInfo.legacyNamespace !== nsInfo.namespace) {
+    contextHeaders["X-Memoreal-Legacy-Namespace"] = nsInfo.legacyNamespace
+    contextHeaders["X-Memoreal-Code-Project"] = "1"
+    postBody.legacy_namespace = nsInfo.legacyNamespace
+  }
 
   try {
     const healthRes = await fetch(`${apiUrl}/v1/health`, {
@@ -235,8 +1320,8 @@ export async function fetchSessionStartContext(cwd, homeDir) {
 
     const ctxRes = await fetch(`${apiUrl}/v1/memories/context`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders },
-      body: JSON.stringify({ namespace: ns, query, token_budget: 4096 }),
+      headers: contextHeaders,
+      body: JSON.stringify(postBody),
       signal: AbortSignal.timeout(5000),
     })
     if (!ctxRes.ok) {
@@ -631,4 +1716,8 @@ export default {
   setup,
   isChildSession,
   isChildSubagentSession,
+  deriveNamespace,
+  derivePathNamespace,
+  resolveOpenCodeNamespaceInfo,
+  MEMOREAL_CLIENT_VERSION,
 }

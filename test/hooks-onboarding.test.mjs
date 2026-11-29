@@ -51,6 +51,16 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
     delete process.env.MEMORIA_URL
     delete process.env.PRD_FLASH_LEAF_WORKER
     process.env.MEMOREAL_HOME = tempHome
+
+    const binDir = path.join(tempHome, ".memoreal", "bin")
+    fs.mkdirSync(binDir, { recursive: true })
+    if (fs.existsSync(path.resolve("bin/memoreal-ns"))) {
+      fs.copyFileSync(path.resolve("bin/memoreal-ns"), path.join(binDir, "memoreal-ns"))
+      fs.chmodSync(path.join(binDir, "memoreal-ns"), 0o755)
+    }
+    if (fs.existsSync(path.resolve("bin/memoreal-ns.mjs"))) {
+      fs.copyFileSync(path.resolve("bin/memoreal-ns.mjs"), path.join(binDir, "memoreal-ns.mjs"))
+    }
   })
 
   afterEach(() => {
@@ -528,9 +538,7 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
     })
 
     test("Hooks emit contextual memory prompts when valid API key is present", () => {
-      let p = process.cwd()
-      p = p.replace(/\/\.worktrees\/.*$/, "").replace(/\/\.claude\/worktrees\/.*$/, "").replace(/\/\.opencode\/worktrees\/.*$/, "")
-      const expectedNs = p.replace(/\//g, "-")
+      const expectedNs = "kolivri-memoreal-mcp"
       assert.ok(expectedNs.length > 0)
 
       const readCmd = hooksData.hooks.PostToolUse.find((h) => h.matcher === "Read").hooks[0].command
@@ -583,11 +591,13 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
       const expectedNs = p.replace(/\//g, "-")
       assert.ok(expectedNs.length > 0)
 
-      const validEnv = {
-        ...process.env,
-        MEMOREAL_HOME: tempHome,
-        MEMOREAL_API_KEY: "mem_dev_valid_authenticated_key_123",
-      }
+      const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), "memoreal-no-ns-"))
+      try {
+        const validEnv = {
+          ...process.env,
+          MEMOREAL_HOME: emptyHome,
+          MEMOREAL_API_KEY: "mem_dev_valid_authenticated_key_123",
+        }
 
       // 1. SessionStart
       const startRes = cp.spawnSync("sh", ["-c", hooksData.hooks.SessionStart[0].hooks[0].command], {
@@ -682,12 +692,13 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
       assert.equal(stopRes.status, 0)
       assert.equal(stopRes.stderr, "")
       assert.match(stopRes.stdout, new RegExp(`namespace[=:\\s"]+${expectedNs}`))
+      } finally {
+        fs.rmSync(emptyHome, { recursive: true, force: true })
+      }
     })
 
     test("hooks.json: placeholder MEMOREAL_API_KEY in environment falls through to valid MEMORIA_API_KEY", () => {
-      let p = process.cwd()
-      p = p.replace(/\/\.worktrees\/.*$/, "").replace(/\/\.claude\/worktrees\/.*$/, "").replace(/\/\.opencode\/worktrees\/.*$/, "")
-      const expectedNs = p.replace(/\//g, "-")
+      const expectedNs = "kolivri-memoreal-mcp"
 
       const readCmd = hooksData.hooks.PostToolUse.find((h) => h.matcher === "Read").hooks[0].command
       const res = cp.spawnSync("sh", ["-c", readCmd], {
@@ -707,9 +718,7 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
     })
 
     test("hooks.json: placeholder MEMOREAL_API_KEY in environment falls through to valid config.env key", () => {
-      let p = process.cwd()
-      p = p.replace(/\/\.worktrees\/.*$/, "").replace(/\/\.claude\/worktrees\/.*$/, "").replace(/\/\.opencode\/worktrees\/.*$/, "")
-      const expectedNs = p.replace(/\//g, "-")
+      const expectedNs = "kolivri-memoreal-mcp"
 
       const configDir = path.join(tempHome, ".memoreal")
       fs.mkdirSync(configDir, { recursive: true })
@@ -732,9 +741,7 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
     })
 
     test("hooks.json SessionStart: sends correct payload to /v1/memories/context when API is online", async () => {
-      let p = process.cwd()
-      p = p.replace(/\/\.worktrees\/.*$/, "").replace(/\/\.claude\/worktrees\/.*$/, "").replace(/\/\.opencode\/worktrees\/.*$/, "").replace(/\/\.codex\/worktrees\/.*$/, "")
-      const expectedNs = p.replace(/\//g, "-")
+      const expectedNs = "kolivri-memoreal-mcp"
 
       let recordedBody = null
       const server = http.createServer((req, res) => {
@@ -1276,11 +1283,7 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
     })
 
     test("bin/memoreal-hook.mjs: Emits matching [memoreal-*] prompts across all 8 hook events when registered", () => {
-      let p = process.cwd().replace(/\\/g, "/")
-      p = p.replace(/\/\.worktrees\/.*$/, "").replace(/\/\.claude\/worktrees\/.*$/, "").replace(/\/\.opencode\/worktrees\/.*$/, "").replace(/\/\.codex\/worktrees\/.*$/, "")
-      if (/^[a-zA-Z]:/.test(p)) p = p.replace(/^([a-zA-Z]):\/*/, "$1-")
-      p = p.replace(/[:/]/g, "-")
-      const expectedNs = p.replace(/^([a-zA-Z])-+(?=[^/-])/, "$1-")
+      const expectedNs = "kolivri-memoreal-mcp"
 
       const validEnv = {
         ...process.env,

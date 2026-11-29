@@ -25,6 +25,11 @@ import {
   hasProjectMarkers,
   runLocalCodeIntelFallback,
 } from './bootstrap.mjs';
+import {
+  resolveProjectNamespaceInfo,
+  deriveNamespaceCrossOs,
+  sanitizeLogicalNamespace,
+} from '../bin/memoreal-ns.mjs';
 
 const PACKAGE_VERSION = (() => {
   try {
@@ -55,12 +60,23 @@ export function createMemorealMcpService(options = {}) {
 
   const getApiUrl = () => resolveEffectiveApiUrl('', getConfigOpts());
 
-  const defaultNamespace = (
+  const rawConfiguredNs = (
     options.namespace ??
     env.MEMOREAL_NAMESPACE ??
     env.MEMORIA_NAMESPACE ??
-    'default'
-  ).trim() || 'default';
+    ''
+  ).trim();
+  const explicitConfiguredNs =
+    rawConfiguredNs && rawConfiguredNs !== 'default' ? rawConfiguredNs : '';
+  const cwdNsInfo = resolveProjectNamespaceInfo(
+    options.projectDir || process.cwd(),
+    explicitConfiguredNs || undefined,
+    env
+  );
+  const defaultNamespace =
+    explicitConfiguredNs ||
+    (cwdNsInfo.isCodeProject ? cwdNsInfo.namespace : 'default') ||
+    'default';
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const requestTimeoutMs = Number(
     options.requestTimeoutMs ??
@@ -80,18 +96,33 @@ export function createMemorealMcpService(options = {}) {
     return key;
   }
 
-  async function forwardCloudRpc(method, params, overrideKey) {
+  async function forwardCloudRpc(method, params, overrideKey, migrationInfo = cwdNsInfo) {
     const apiKey = requireApiKey(overrideKey);
     const apiUrl = getApiUrl();
     const endpoint = apiUrl.endsWith('/v1/mcp') ? apiUrl : `${apiUrl}/v1/mcp`;
 
+    const reqHeaders = {
+      'content-type': 'application/json',
+      accept: 'application/json',
+      authorization: `Bearer ${apiKey}`,
+      'x-memoreal-client-version': PACKAGE_VERSION,
+      'user-agent': `@kolivri/memoreal-mcp/${PACKAGE_VERSION}`,
+    };
+
+    if (
+      migrationInfo?.isCodeProject &&
+      migrationInfo?.legacyNamespace &&
+      migrationInfo.legacyNamespace !== migrationInfo.namespace &&
+      (!params?.arguments?.namespace || params.arguments.namespace === migrationInfo.namespace)
+    ) {
+      reqHeaders['x-memoreal-legacy-namespace'] = migrationInfo.legacyNamespace;
+      reqHeaders['x-memoreal-code-project'] = '1';
+      reqHeaders['x-memoreal-namespace'] = migrationInfo.namespace;
+    }
+
     const response = await fetchImpl(endpoint, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        accept: 'application/json',
-        authorization: `Bearer ${apiKey}`,
-      },
+      headers: reqHeaders,
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: `mem_${Date.now()}`,
@@ -163,11 +194,23 @@ export function createMemorealMcpService(options = {}) {
 
     if (name === 'bootstrap_project') {
       const apiKey = requireApiKey(args.apiKey);
+      const bDir = args.project_dir || args.path || options.projectDir || process.cwd();
+      const bNsInfo = resolveProjectNamespaceInfo(bDir, explicitConfiguredNs || undefined, env);
+      const rawBNs = typeof args.namespace === 'string' ? args.namespace.trim() : '';
+      const remapBootstrapNs =
+        args.namespace === undefined ||
+        rawBNs === '' ||
+        rawBNs === 'default' ||
+        (!explicitConfiguredNs &&
+          bNsInfo.isCodeProject &&
+          (rawBNs === bNsInfo.legacyNamespace ||
+            rawBNs === deriveNamespaceCrossOs(bDir) ||
+            sanitizeLogicalNamespace(rawBNs) === sanitizeLogicalNamespace(bNsInfo.legacyNamespace || '')));
       const res = await bootstrapProjectContext({
-        projectDir: args.project_dir || args.path || options.projectDir || process.cwd(),
+        projectDir: bDir,
         apiUrl: getApiUrl(),
         apiKey,
-        namespace: args.namespace !== undefined ? args.namespace : (defaultNamespace !== 'default' ? defaultNamespace : undefined),
+        namespace: remapBootstrapNs ? (explicitConfiguredNs || undefined) : rawBNs,
         fetchImpl,
         writeIdeRules: Boolean(args.write_ide_rules),
       });
@@ -178,6 +221,11 @@ export function createMemorealMcpService(options = {}) {
         ...res,
       };
     }
+
+    const activeDir = args.project_dir || args.path || options.projectDir || process.cwd();
+    const activeNsInfo = (args.project_dir || args.path)
+      ? resolveProjectNamespaceInfo(activeDir, explicitConfiguredNs || undefined, env)
+      : cwdNsInfo;
 
     const normalizedArgs = { ...args };
     if (name === 'explain_code') {
@@ -191,9 +239,23 @@ export function createMemorealMcpService(options = {}) {
       normalizedArgs.symbol = sym;
     }
 
+    const rawCallerNs = typeof normalizedArgs.namespace === 'string' ? normalizedArgs.namespace.trim() : '';
+    const shouldRemapNs =
+      name !== 'health' &&
+      (normalizedArgs.namespace === undefined ||
+        rawCallerNs === '' ||
+        rawCallerNs === 'default' ||
+        (!explicitConfiguredNs &&
+          activeNsInfo.isCodeProject &&
+          (rawCallerNs === activeNsInfo.legacyNamespace ||
+            rawCallerNs === deriveNamespaceCrossOs(activeDir) ||
+            sanitizeLogicalNamespace(rawCallerNs) === sanitizeLogicalNamespace(activeNsInfo.legacyNamespace || ''))));
+
     const enrichedArgs = {
       ...normalizedArgs,
-      ...(normalizedArgs.namespace === undefined && name !== 'health' ? { namespace: defaultNamespace } : {}),
+      ...(shouldRemapNs
+        ? { namespace: activeNsInfo.isCodeProject ? activeNsInfo.namespace : defaultNamespace }
+        : {}),
     };
 
     let result;
@@ -209,7 +271,8 @@ export function createMemorealMcpService(options = {}) {
             name,
             arguments: enrichedArgs,
           },
-          args.apiKey
+          args.apiKey,
+          activeNsInfo
         );
       } catch (err) {
         const msg = String(err?.message || err);
@@ -230,7 +293,8 @@ export function createMemorealMcpService(options = {}) {
           name,
           arguments: enrichedArgs,
         },
-        args.apiKey
+        args.apiKey,
+        activeNsInfo
       );
     }
 
@@ -320,7 +384,7 @@ export function createMemorealMcpService(options = {}) {
       throw new Error(`Unknown resource URI: "${uri}"`);
     }
 
-    const result = await forwardCloudRpc('resources/read', { uri });
+    const result = await forwardCloudRpc('resources/read', { uri }, undefined, cwdNsInfo);
     if (Array.isArray(result?.contents) && result.contents[0]) {
       return result.contents[0];
     }

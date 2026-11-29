@@ -8,8 +8,8 @@ memoreal-workflow:
 
 - **Turn-1 Cold Start & Session Initialization**:
   - On Turn 1 of a newly checked-out or unindexed project, call `bootstrap_project` to index project markdown instructions (`CLAUDE.md`, `AGENTS.md`, `README.md`) and top-level code symbols into Memoreal Cloud.
-  - At the start of every session, call `build_context` with your canonical project `namespace` and a concise task query (and `health` in parallel) to load prior architectural decisions, user rules, and active tasks.
-  - Derive `namespace` from the repository root (replacing `/` with `-`), stripping worktree subpaths (`/.worktrees/*`, `/.claude/worktrees/*`, `/.opencode/worktrees/*`) and without `org:` prefix, guaranteeing all git worktrees share canonical project memories.
+  - At the start of every session, call `build_context` with a concise task query (and `health` in parallel) to load prior architectural decisions, user rules, and active tasks.
+  - The Memoreal MCP plugin automatically resolves canonical project `namespace` from repository manifests (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, `pom.xml`, etc., across 32 ecosystems), `.memoreal-namespace`, git remotes, and git worktrees (stripping `/.worktrees/*`, `/.claude/worktrees/*`, `/.opencode/worktrees/*`, `/.codex/worktrees/*`, `/.cursor/worktrees/*`) without `org:` prefix — agents can omit `namespace` to let the MCP server resolve it automatically or pass the canonical project slug from `memoreal-ns`, guaranteeing all git worktrees share canonical project memories.
 
 - **Deterministic Code Intelligence & Graph Navigation (16 Tools)**:
   - Locating files & symbols: call `find_file` and `search_code` instead of filesystem directory scans.

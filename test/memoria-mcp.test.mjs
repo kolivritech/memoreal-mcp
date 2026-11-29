@@ -623,4 +623,211 @@ describe('@kolivri/memoreal-mcp stdio Cloud Connector suite', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('automatically derives manifest project namespace and attaches client version + migration headers in direct calls', async () => {
+    const { createMemorealMcpService } = await import('../src/server.mjs');
+    const { deriveNamespaceCrossOs } = await import('../bin/memoreal-ns.mjs');
+
+    const rawProj = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-manifest-test-'));
+    const tempProj = fs.realpathSync(rawProj);
+    fs.writeFileSync(
+      path.join(tempProj, 'Cargo.toml'),
+      '[package]\nname = "rust-voice-core"\nversion = "0.2.0"'
+    );
+
+    try {
+      const svc = createMemorealMcpService({
+        apiKey: 'mem_dev_manifest_key',
+        apiUrl: mockCloudUrl,
+        projectDir: tempProj,
+      });
+
+      // 1. Tool call with namespace omitted
+      receivedHeaders.length = 0;
+      receivedBodies.length = 0;
+      const res1 = await svc.callTool('encode_memory', { content: 'Testing manifest auto-ns' });
+      assert.equal(res1.ok, true);
+      assert.equal(res1.arguments.namespace, 'rust-voice-core');
+
+      const lastH1 = receivedHeaders[receivedHeaders.length - 1];
+      assert.equal(lastH1['x-memoreal-client-version'], '1.1.0');
+      assert.equal(lastH1['user-agent'], '@kolivri/memoreal-mcp/1.1.0');
+      assert.equal(lastH1['x-memoreal-code-project'], '1');
+      assert.equal(lastH1['x-memoreal-legacy-namespace'], deriveNamespaceCrossOs(tempProj));
+      assert.equal(lastH1['x-memoreal-namespace'], 'rust-voice-core');
+
+      // 2. Tool call with namespace explicitly set to 'default'
+      receivedHeaders.length = 0;
+      const res2 = await svc.callTool('encode_memory', {
+        content: 'Testing default remapping',
+        namespace: 'default',
+      });
+      assert.equal(res2.ok, true);
+      assert.equal(res2.arguments.namespace, 'rust-voice-core');
+      const lastH2 = receivedHeaders[receivedHeaders.length - 1];
+      assert.equal(lastH2['x-memoreal-legacy-namespace'], deriveNamespaceCrossOs(tempProj));
+
+      // 3. Tool call with legacy path namespace
+      receivedHeaders.length = 0;
+      const legacyPathNs = deriveNamespaceCrossOs(tempProj);
+      const res3 = await svc.callTool('encode_memory', {
+        content: 'Testing legacy path remapping',
+        namespace: legacyPathNs,
+      });
+      assert.equal(res3.ok, true);
+      assert.equal(res3.arguments.namespace, 'rust-voice-core');
+      const lastH3 = receivedHeaders[receivedHeaders.length - 1];
+      assert.equal(lastH3['x-memoreal-legacy-namespace'], legacyPathNs);
+
+      // 4. Tool call with custom logical namespace (should NOT be remapped or emit migration headers)
+      receivedHeaders.length = 0;
+      const res4 = await svc.callTool('encode_memory', {
+        content: 'Testing custom tenant ns',
+        namespace: 'custom-tenant-ns',
+      });
+      assert.equal(res4.ok, true);
+      assert.equal(res4.arguments.namespace, 'custom-tenant-ns');
+      const lastH4 = receivedHeaders[receivedHeaders.length - 1];
+      assert.equal(lastH4['x-memoreal-client-version'], '1.1.0');
+      assert.equal(lastH4['x-memoreal-legacy-namespace'], undefined);
+      assert.equal(lastH4['x-memoreal-code-project'], undefined);
+    } finally {
+      fs.rmSync(tempProj, { recursive: true, force: true });
+    }
+  });
+
+  it('stdio MCP client auto-derives manifest namespace from cwd across omitted, default, and legacy path namespaces', async () => {
+    const { deriveNamespaceCrossOs } = await import('../bin/memoreal-ns.mjs');
+    const rawCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-stdio-manifest-'));
+    const tempCwd = fs.realpathSync(rawCwd);
+    fs.writeFileSync(
+      path.join(tempCwd, 'pyproject.toml'),
+      '[project]\nname = "python-stdio-app"\nversion = "1.0.0"'
+    );
+
+    const client = createStdioMcpClient(
+      {
+        MEMOREAL_API_KEY: 'mem_stdio_manifest_key',
+        MEMOREAL_API_URL: mockCloudUrl,
+      },
+      SERVER_PATH,
+      false,
+      tempCwd
+    );
+
+    try {
+      receivedHeaders.length = 0;
+      await client.request('initialize', {
+        protocolVersion: '2024-11-05',
+        clientInfo: { name: 'manifest-test-client', version: '1.0.0' },
+        capabilities: {},
+      });
+
+      // 1. Omitted namespace
+      const call1 = await client.request('tools/call', {
+        name: 'encode_memory',
+        arguments: { content: 'Stdio omitted ns' },
+      });
+      assert.equal(call1.result.isError, false);
+      assert.equal(call1.result.structuredContent.arguments.namespace, 'python-stdio-app');
+
+      const h1 = receivedHeaders[receivedHeaders.length - 1];
+      assert.equal(h1['x-memoreal-client-version'], '1.1.0');
+      assert.equal(h1['x-memoreal-code-project'], '1');
+      assert.equal(h1['x-memoreal-legacy-namespace'], deriveNamespaceCrossOs(tempCwd));
+      assert.equal(h1['x-memoreal-namespace'], 'python-stdio-app');
+
+      // 2. Namespace 'default'
+      const call2 = await client.request('tools/call', {
+        name: 'encode_memory',
+        arguments: { content: 'Stdio default ns', namespace: 'default' },
+      });
+      assert.equal(call2.result.isError, false);
+      assert.equal(call2.result.structuredContent.arguments.namespace, 'python-stdio-app');
+
+      // 3. Legacy path namespace
+      const call3 = await client.request('tools/call', {
+        name: 'encode_memory',
+        arguments: { content: 'Stdio legacy ns', namespace: deriveNamespaceCrossOs(tempCwd) },
+      });
+      assert.equal(call3.result.isError, false);
+      assert.equal(call3.result.structuredContent.arguments.namespace, 'python-stdio-app');
+    } finally {
+      await client.close();
+      fs.rmSync(tempCwd, { recursive: true, force: true });
+    }
+  });
+
+  it('bootstrap_project remaps namespace default and legacy path namespace to manifest project namespace and emits migration headers, and MEMOREAL_NAMESPACE=default auto-derives manifest', async () => {
+    const { createMemorealMcpService } = await import('../src/server.mjs');
+    const { deriveNamespaceCrossOs } = await import('../bin/memoreal-ns.mjs');
+
+    const rawRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bootstrap-remap-'));
+    const tempRepo = fs.realpathSync(rawRepo);
+    fs.writeFileSync(
+      path.join(tempRepo, 'Cargo.toml'),
+      '[package]\nname = "rust-bootstrap-crate"\nversion = "1.0.0"'
+    );
+    fs.writeFileSync(path.join(tempRepo, 'README.md'), '# Rust Bootstrap Crate');
+
+    try {
+      const svcDefaultEnv = createMemorealMcpService({
+        apiKey: 'mem_dev_bootstrap_remap_key',
+        apiUrl: mockCloudUrl,
+        projectDir: tempRepo,
+        env: { MEMOREAL_NAMESPACE: 'default' },
+      });
+
+      // 1a. Call bootstrap_project with namespace: 'default'
+      receivedHeaders.length = 0;
+      receivedBodies.length = 0;
+      const resDefault = await svcDefaultEnv.callTool('bootstrap_project', {
+        project_dir: tempRepo,
+        namespace: 'default',
+      });
+      assert.equal(resDefault.bootstrapped, true);
+      assert.equal(resDefault.namespace, 'rust-bootstrap-crate');
+      assert.ok(resDefault.legacyNamespace);
+
+      const importReq1 = receivedHeaders.find(
+        (h) => h['x-memoreal-legacy-namespace'] !== undefined
+      );
+      assert.ok(importReq1, 'Must send migration headers on /v1/memories/import');
+      assert.equal(importReq1['x-memoreal-client-version'], '1.1.0');
+      assert.equal(importReq1['x-memoreal-code-project'], '1');
+      assert.equal(
+        importReq1['x-memoreal-legacy-namespace'],
+        deriveNamespaceCrossOs(tempRepo)
+      );
+
+      // 1b. Call bootstrap_project with legacy path namespace
+      receivedHeaders.length = 0;
+      const legacyPathNs = deriveNamespaceCrossOs(tempRepo);
+      const resLegacy = await svcDefaultEnv.callTool('bootstrap_project', {
+        project_dir: tempRepo,
+        namespace: legacyPathNs,
+      });
+      assert.equal(resLegacy.bootstrapped, true);
+      assert.equal(resLegacy.namespace, 'rust-bootstrap-crate');
+
+      const importReq2 = receivedHeaders.find(
+        (h) => h['x-memoreal-legacy-namespace'] !== undefined
+      );
+      assert.ok(importReq2, 'Must send migration headers on legacy path remapping');
+      assert.equal(
+        importReq2['x-memoreal-legacy-namespace'],
+        legacyPathNs
+      );
+
+      // 1c. Tool call (e.g. encode_memory) under MEMOREAL_NAMESPACE: 'default' auto-derives manifest
+      receivedHeaders.length = 0;
+      const resTool = await svcDefaultEnv.callTool('encode_memory', {
+        content: 'Testing MEMOREAL_NAMESPACE=default',
+      });
+      assert.equal(resTool.ok, true);
+      assert.equal(resTool.arguments.namespace, 'rust-bootstrap-crate');
+    } finally {
+      fs.rmSync(tempRepo, { recursive: true, force: true });
+    }
+  });
 });

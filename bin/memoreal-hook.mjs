@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import cp from "node:child_process"
-import { deriveNamespaceCrossOs } from "./memoreal-ns.mjs"
+import { deriveNamespaceCrossOs, resolveProjectNamespaceInfo, MEMOREAL_CLIENT_VERSION } from "./memoreal-ns.mjs"
 
 export function isPlaceholderApiKey(raw) {
   if (typeof raw !== "string") return true
@@ -210,38 +210,10 @@ async function runHook() {
     process.exit(0)
   }
 
-  let ns = ""
-  if (process.platform === "win32") {
-    const memorealNsMjs = path.join(baseHome, ".memoreal", "bin", "memoreal-ns.mjs")
-    const memoriaNsMjs = path.join(baseHome, ".memoria", "bin", "memoria-ns.mjs")
-    if (fs.existsSync(memorealNsMjs)) {
-      try {
-        ns = cp.execFileSync(process.execPath, [memorealNsMjs], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
-      } catch {}
-    } else if (fs.existsSync(memoriaNsMjs)) {
-      try {
-        ns = cp.execFileSync(process.execPath, [memoriaNsMjs], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
-      } catch {}
-    }
-    if (!ns) {
-      ns = deriveNamespaceCrossOs(process.cwd())
-    }
-  } else {
-    const memorealNsBin = path.join(baseHome, ".memoreal", "bin", "memoreal-ns")
-    const memoriaNsBin = path.join(baseHome, ".memoria", "bin", "memoria-ns")
-    if (fs.existsSync(memorealNsBin)) {
-      try {
-        ns = cp.execFileSync(memorealNsBin, [], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
-      } catch {}
-    } else if (fs.existsSync(memoriaNsBin)) {
-      try {
-        ns = cp.execFileSync(memoriaNsBin, [], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
-      } catch {}
-    }
-    if (!ns) {
-      ns = deriveNamespaceCrossOs(process.cwd())
-    }
-  }
+  const nsInfo = resolveProjectNamespaceInfo(process.cwd())
+  const ns = nsInfo.namespace
+  const legacyNamespace = nsInfo.legacyNamespace
+  const isCodeProject = nsInfo.isCodeProject
 
   if (eventName === "SessionStart") {
     let query = "previous tasks, plans, pending work, key decisions, progress, corrections, lessons learned"
@@ -250,7 +222,18 @@ async function runHook() {
       query += `, context for ${gitCtx}`
     }
 
-    const authHeaders = { Authorization: `Bearer ${apiKey}` }
+    const authHeaders = {
+      Authorization: `Bearer ${apiKey}`,
+      "X-Memoreal-Client-Version": MEMOREAL_CLIENT_VERSION,
+      "User-Agent": `@kolivri/memoreal-mcp/${MEMOREAL_CLIENT_VERSION}`,
+    }
+    const extraHeaders = {}
+    const contextBody = { namespace: ns, query, token_budget: 4096 }
+    if (isCodeProject && legacyNamespace && legacyNamespace !== ns) {
+      extraHeaders["X-Memoreal-Legacy-Namespace"] = legacyNamespace
+      extraHeaders["X-Memoreal-Code-Project"] = "1"
+      contextBody.legacy_namespace = legacyNamespace
+    }
     try {
       const healthRes = await fetch(`${apiUrl}/v1/health`, {
         headers: authHeaders,
@@ -264,8 +247,8 @@ async function runHook() {
       try {
         const ctxRes = await fetch(`${apiUrl}/v1/memories/context`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeaders },
-          body: JSON.stringify({ namespace: ns, query, token_budget: 4096 }),
+          headers: { "Content-Type": "application/json", ...authHeaders, ...extraHeaders },
+          body: JSON.stringify(contextBody),
           signal: AbortSignal.timeout(2500),
         })
         if (!ctxRes.ok) {
