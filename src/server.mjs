@@ -688,7 +688,7 @@ Options:
   --no-bootstrap        Skip automatic repo cold-start memory indexing
   --key <api-key>       Authenticate with an existing Memoreal API key
   --tool <slug>         Configure specific IDE (cursor, opencode, claude-code, codex, vscode, windsurf)
-  --api-url <url>       Custom Memoreal Cloud API URL (defaults to https://memoria.kolivri.com)
+  --api-url <url>       Custom Memoreal Cloud API URL (defaults to https://memoreal.kolivri.com)
   --version, -v         Show version number
   --help, -h            Show this help message`);
     process.exit(0);

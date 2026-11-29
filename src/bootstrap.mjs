@@ -9,8 +9,24 @@ export const PROJECT_MARKERS = [
   'AGENTS.md',
   'README.md',
   'package.json',
+  'tsconfig.json',
+  'jsconfig.json',
   'Cargo.toml',
   'pyproject.toml',
+  'setup.py',
+  'requirements.txt',
+  'go.mod',
+  'pom.xml',
+  'build.gradle',
+  'build.gradle.kts',
+  'composer.json',
+  'Gemfile',
+  'Package.swift',
+  'CMakeLists.txt',
+  'Makefile',
+  'mix.exs',
+  'pubspec.yaml',
+  'build.sbt',
 ];
 
 export const CODE_INTEL_TOOLS = [
@@ -33,15 +49,48 @@ export const CODE_INTEL_TOOLS = [
 ];
 
 const CODE_EXTENSIONS = new Set([
+  // JavaScript / TypeScript
   '.js',
   '.mjs',
   '.cjs',
   '.jsx',
   '.ts',
+  '.mts',
+  '.cts',
   '.tsx',
+  // Python
   '.py',
+  '.pyi',
+  // Rust / Go
   '.rs',
   '.go',
+  // JVM
+  '.java',
+  '.kt',
+  '.kts',
+  '.scala',
+  // .NET / C / C++ / Swift / Dart
+  '.cs',
+  '.c',
+  '.h',
+  '.cpp',
+  '.cc',
+  '.cxx',
+  '.hpp',
+  '.hh',
+  '.hxx',
+  '.swift',
+  '.dart',
+  // Web / Scripting
+  '.php',
+  '.rb',
+  '.ex',
+  '.exs',
+  '.lua',
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.sql',
 ]);
 
 const SKIP_DIRS = new Set([
@@ -57,7 +106,142 @@ const SKIP_DIRS = new Set([
   '.next',
   '.turbo',
   'coverage',
+  'target',
+  'vendor',
+  'venv',
+  '.venv',
+  '__pycache__',
+  'bin',
+  'obj',
+  '.gradle',
+  '.idea',
+  'Pods',
+  '_build',
+  '.dart_tool',
+  'out',
+  '.nuxt',
+  '.svelte-kit',
 ]);
+
+const MAX_FILE_CHARS = 200_000;
+const MAX_FILE_LINES = 5_000;
+const MAX_LINE_CHARS = 2_000;
+const IDENTIFIER_REGEX = /^(?:#?[\p{ID_Start}_$][\p{ID_Continue}$]*[?!]?)$/u;
+
+function linearGlob(text, pattern) {
+  const tLen = text.length;
+  const pLen = pattern.length;
+
+  let tIdx = 0;
+  let pIdx = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+
+  while (tIdx < tLen) {
+    if (pIdx < pLen && (pattern[pIdx] === '?' || pattern[pIdx] === text[tIdx])) {
+      tIdx++;
+      pIdx++;
+    } else if (pIdx < pLen && pattern[pIdx] === '*') {
+      starIdx = pIdx;
+      matchIdx = tIdx;
+      pIdx++;
+    } else if (starIdx !== -1) {
+      pIdx = starIdx + 1;
+      matchIdx++;
+      tIdx = matchIdx;
+    } else {
+      return false;
+    }
+  }
+
+  while (pIdx < pLen && pattern[pIdx] === '*') {
+    pIdx++;
+  }
+
+  return pIdx === pLen;
+}
+
+export function wildcardMatch(text, rawPattern) {
+  if (typeof text !== 'string' || typeof rawPattern !== 'string') return false;
+  const normText = text.replace(/\\/g, '/');
+  let p = rawPattern.replace(/\\/g, '/');
+  if (p.length > 256) p = p.slice(0, 256);
+
+  p = p.replace(/\*{3,}/g, '**');
+
+  if (!p.includes('**/')) {
+    return linearGlob(normText, p.replace(/\*\*+/g, '*'));
+  }
+
+  const patterns = new Set();
+  patterns.add(p);
+  const zeroDir = p.replace(/^(\*\*\/?)+/, '').replace(/\/\*\*(\/|$)/g, '/');
+  patterns.add(zeroDir);
+  patterns.add(p.replace(/\*\*\//g, ''));
+  patterns.add(p.replace(/\*\*\//g, '*/'));
+
+  for (const pat of patterns) {
+    const collapsed = pat.replace(/\*\*+/g, '*');
+    if (linearGlob(normText, collapsed)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function buildIdentifierRegex(symbol) {
+  const escaped = symbol.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+  const pattern = `(?<![\\p{ID_Continue}$#])${escaped}(?![\\p{ID_Continue}$])`;
+  const testRe = new RegExp(pattern, 'u');
+  const replaceRe = new RegExp(pattern, 'gu');
+  return { testRe, replaceRe };
+}
+
+function boundContent(raw) {
+  if (typeof raw !== 'string') return '';
+  let content = raw;
+  if (content.length > MAX_FILE_CHARS) {
+    content = content.slice(0, MAX_FILE_CHARS);
+  }
+  let lines = content.split(/\r?\n/);
+  if (lines.length > MAX_FILE_LINES) {
+    lines = lines.slice(0, MAX_FILE_LINES);
+  }
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].length > MAX_LINE_CHARS) {
+      lines[i] = lines[i].slice(0, MAX_LINE_CHARS);
+    }
+  }
+  return lines.join('\n');
+}
+
+function readBoundedFile(filePath) {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return '';
+    }
+    const maxBytes = MAX_FILE_CHARS * 4;
+    const buf = Buffer.alloc(Math.min(st.size, maxBytes));
+    let fd;
+    let bytesRead = 0;
+    try {
+      fd = fs.openSync(filePath, 'r');
+      bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
+    }
+    const raw = buf.toString('utf8', 0, bytesRead);
+    return boundContent(raw);
+  } catch {
+    return '';
+  }
+}
 
 const CALLEE_RESERVED_WORDS = new Set([
   'if',
@@ -163,6 +347,14 @@ export function hasProjectMarkers(projectDir) {
       return true;
     }
   }
+  try {
+    const topEntries = fs.readdirSync(projectDir, { withFileTypes: true });
+    for (const entry of topEntries) {
+      if (entry.isFile() && (entry.name.endsWith('.csproj') || entry.name.endsWith('.sln'))) {
+        return true;
+      }
+    }
+  } catch {}
   return false;
 }
 
@@ -184,10 +376,20 @@ function collectSourceFiles(projectDir, { maxFiles = 40 } = {}) {
       if (entry.name.startsWith('.') && entry.name !== '.cursorrules' && entry.name !== '.windsurfrules') {
         continue;
       }
+      if (entry.isSymbolicLink()) {
+        continue;
+      }
+      const full = path.join(dirPath, entry.name);
+      try {
+        const st = fs.lstatSync(full);
+        if (st.isSymbolicLink()) continue;
+      } catch {
+        continue;
+      }
       const relPath = relativePrefix ? `${relativePrefix}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name)) continue;
-        walkDir(path.join(dirPath, entry.name), relPath);
+        walkDir(full, relPath);
       } else if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();
         if (CODE_EXTENSIONS.has(ext)) {
@@ -197,11 +399,19 @@ function collectSourceFiles(projectDir, { maxFiles = 40 } = {}) {
     }
   }
 
-  // Scan top-level source files
+  // 1. Scan top-level source files
   try {
     const topEntries = fs.readdirSync(projectDir, { withFileTypes: true });
     topEntries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of topEntries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(projectDir, entry.name);
+      try {
+        const st = fs.lstatSync(full);
+        if (st.isSymbolicLink()) continue;
+      } catch {
+        continue;
+      }
       if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();
         if (CODE_EXTENSIONS.has(ext)) {
@@ -211,18 +421,43 @@ function collectSourceFiles(projectDir, { maxFiles = 40 } = {}) {
     }
   } catch {}
 
-  // Scan standard source directories
-  for (const subDir of ['src', 'lib', 'app']) {
+  // 2. Scan priority source directories
+  const priorityDirs = ['src', 'lib', 'app', 'cmd', 'pkg', 'internal', 'include', 'server', 'client', 'pages', 'components'];
+  const scannedDirs = new Set();
+
+  for (const subDir of priorityDirs) {
+    scannedDirs.add(subDir);
     const fullSub = path.join(projectDir, subDir);
-    if (fs.existsSync(fullSub)) {
-      try {
-        const st = fs.statSync(fullSub);
-        if (st.isDirectory()) {
-          walkDir(fullSub, subDir);
-        }
-      } catch {}
-    }
+    try {
+      const st = fs.lstatSync(fullSub);
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        walkDir(fullSub, subDir);
+      }
+    } catch {}
   }
+
+  // 3. Scan remaining non-hidden, non-SKIP_DIRS top-level directories
+  try {
+    const topEntries = fs.readdirSync(projectDir, { withFileTypes: true });
+    topEntries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of topEntries) {
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name) || scannedDirs.has(entry.name)) {
+          continue;
+        }
+        const full = path.join(projectDir, entry.name);
+        try {
+          const st = fs.lstatSync(full);
+          if (st.isSymbolicLink()) continue;
+        } catch {
+          continue;
+        }
+        walkDir(full, entry.name);
+      }
+    }
+  } catch {}
 
   const unique = Array.from(new Set(collected));
   unique.sort((a, b) => a.localeCompare(b));
@@ -295,20 +530,86 @@ function findPythonBlockEndLine(lines, startLineIdx) {
   return lines.length;
 }
 
+function getEndBlockDelta(trimmedLine) {
+  const cleaned = trimmedLine.replace(/#.*$/, '').replace(/--.*$/, '').replace(/"[^"]*"/g, '').replace(/'[^']*'/g, '').trim();
+  if (!cleaned) return 0;
+
+  let delta = 0;
+  const words = cleaned.split(/[^a-zA-Z0-9_?!]+/);
+
+  for (const w of words) {
+    if (w === 'end') {
+      delta--;
+    }
+  }
+
+  const startsWithOpener = /^(?:def|defp|defmodule|defprotocol|defimpl|class|module|if|unless|case|while|until|for|begin|function)\b/.test(cleaned);
+  if (startsWithOpener) {
+    delta++;
+  } else if (/\bdo\b/.test(cleaned)) {
+    delta++;
+  }
+
+  return delta;
+}
+
+function findEndKeywordLine(lines, startLineIdx) {
+  const startClean = lines[startLineIdx].replace(/#.*$/, '').replace(/--.*$/, '').trim();
+  if (/\bend\b/.test(startClean.replace(/^(?:def|defp|defmodule|defprotocol|defimpl|class|module|function)\b/, ''))) {
+    return startLineIdx + 1;
+  }
+
+  let depth = 1;
+  for (let i = startLineIdx + 1; i < lines.length; i++) {
+    const delta = getEndBlockDelta(lines[i].trim());
+    depth += delta;
+    if (depth <= 0) {
+      return i + 1;
+    }
+  }
+  return lines.length;
+}
+
 function parseFileSymbols(relPath, content) {
-  const lines = content.split(/\r?\n/);
+  const bounded = boundContent(content);
+  const lines = bounded.split(/\r?\n/);
   const symbols = [];
   const ext = path.extname(relPath).toLowerCase();
-  const isPython = ext === '.py';
+
+  const isPython = ext === '.py' || ext === '.pyi';
+  const isRust = ext === '.rs';
+  const isGo = ext === '.go';
+  const isRuby = ext === '.rb';
+  const isElixir = ext === '.ex' || ext === '.exs';
+  const isLua = ext === '.lua';
+  const isShell = ['.sh', '.bash', '.zsh'].includes(ext);
+  const isSql = ext === '.sql';
+  const isJsTs = ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx'].includes(ext);
+  const isJava = ext === '.java';
+  const isKotlin = ext === '.kt' || ext === '.kts';
+  const isScala = ext === '.scala';
+  const isCSharp = ext === '.cs';
+  const isCpp = ['.c', '.h', '.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx'].includes(ext);
+  const isSwift = ext === '.swift';
+  const isDart = ext === '.dart';
+  const isPhp = ext === '.php';
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('/*')) {
+    if (
+      !trimmed ||
+      trimmed.startsWith('//') ||
+      trimmed.startsWith('/*') ||
+      trimmed.startsWith('*') ||
+      trimmed.startsWith('--') ||
+      (!isJsTs && trimmed.startsWith('#')) ||
+      (isJsTs && trimmed.startsWith('#!'))
+    ) {
       continue;
     }
 
-    // Python class
+    // Python class & def
     if (isPython) {
       const pyClassMatch = trimmed.match(/^class\s+([a-zA-Z0-9_]+)(?:\(([^)]*)\))?:/);
       if (pyClassMatch) {
@@ -331,170 +632,7 @@ function parseFileSymbols(relPath, content) {
         });
         continue;
       }
-    }
 
-    // Class definitions (JS / TS)
-    const classMatch = trimmed.match(/^(?:export\s+)?(?:default\s+)?class\s+([a-zA-Z0-9_$]+)(?:\s+extends\s+([a-zA-Z0-9_$]+))?(?:\s+implements\s+([^{]+))?/);
-    if (!isPython && classMatch) {
-      const name = classMatch[1];
-      const extendsClass = classMatch[2] || null;
-      const rawImplements = classMatch[3];
-      const implementsList = rawImplements
-        ? rawImplements.split(',').map(s => s.replace(/<[^>]*>/g, '').trim()).filter(Boolean)
-        : [];
-      const endLine = findClosingBraceLine(lines, i);
-      const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
-      symbols.push({
-        name,
-        kind: 'class',
-        file: relPath,
-        startLine: i + 1,
-        endLine,
-        extends: extendsClass,
-        implements: implementsList,
-        callees,
-        signature: trimmed.replace(/\{$/, '').trim(),
-      });
-      continue;
-    }
-
-    // Interfaces (TS)
-    const ifaceMatch = trimmed.match(/^(?:export\s+)?interface\s+([a-zA-Z0-9_$]+)(?:\s+extends\s+([^{]+))?/);
-    if (ifaceMatch) {
-      const name = ifaceMatch[1];
-      const rawExtends = ifaceMatch[2];
-      const extendsList = rawExtends
-        ? rawExtends.split(',').map(s => s.replace(/<[^>]*>/g, '').trim()).filter(Boolean)
-        : [];
-      const endLine = findClosingBraceLine(lines, i);
-      symbols.push({
-        name,
-        kind: 'interface',
-        file: relPath,
-        startLine: i + 1,
-        endLine,
-        extends: extendsList[0] || null,
-        implements: extendsList,
-        callees: [],
-        signature: trimmed.replace(/\{$/, '').trim(),
-      });
-      continue;
-    }
-
-    // Rust struct / trait / impl
-    const rustStructMatch = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?struct\s+([a-zA-Z0-9_]+)/);
-    if (rustStructMatch) {
-      const name = rustStructMatch[1];
-      const endLine = findClosingBraceLine(lines, i);
-      symbols.push({
-        name,
-        kind: 'struct',
-        file: relPath,
-        startLine: i + 1,
-        endLine,
-        implements: [],
-        callees: [],
-        signature: trimmed.replace(/\{$/, '').trim(),
-      });
-      continue;
-    }
-
-    const rustTraitMatch = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?trait\s+([a-zA-Z0-9_]+)/);
-    if (rustTraitMatch) {
-      const name = rustTraitMatch[1];
-      const endLine = findClosingBraceLine(lines, i);
-      symbols.push({
-        name,
-        kind: 'trait',
-        file: relPath,
-        startLine: i + 1,
-        endLine,
-        implements: [],
-        callees: [],
-        signature: trimmed.replace(/\{$/, '').trim(),
-      });
-      continue;
-    }
-
-    const rustImplMatch = trimmed.match(/^impl(?:\s*<[^>]*>)?\s+([a-zA-Z0-9_:]+)(?:\s+for\s+([a-zA-Z0-9_:]+))?/);
-    if (rustImplMatch) {
-      const traitName = rustImplMatch[2] ? rustImplMatch[1] : null;
-      const structName = rustImplMatch[2] ? rustImplMatch[2] : rustImplMatch[1];
-      const endLine = findClosingBraceLine(lines, i);
-      const callees = extractCalleesFromLines(lines, i, endLine - 1, structName);
-      symbols.push({
-        name: structName,
-        kind: 'impl',
-        file: relPath,
-        startLine: i + 1,
-        endLine,
-        implements: traitName ? [traitName] : [],
-        callees,
-        signature: trimmed.replace(/\{$/, '').trim(),
-      });
-      continue;
-    }
-
-    // Go struct / interface
-    const goTypeMatch = trimmed.match(/^type\s+([a-zA-Z0-9_]+)\s+(struct|interface)\b/);
-    if (goTypeMatch) {
-      const name = goTypeMatch[1];
-      const kind = goTypeMatch[2];
-      const endLine = findClosingBraceLine(lines, i);
-      symbols.push({
-        name,
-        kind,
-        file: relPath,
-        startLine: i + 1,
-        endLine,
-        implements: [],
-        callees: [],
-        signature: trimmed.replace(/\{$/, '').trim(),
-      });
-      continue;
-    }
-
-    // Functions
-    // 1. Standard function declaration
-    const fnMatch = trimmed.match(/^(?:export\s+)?(?:default\s+)?(?:async\s+)?function(?:\s*\*|\s+)([a-zA-Z0-9_$]+)\s*\(/);
-    if (fnMatch) {
-      const name = fnMatch[1];
-      const endLine = findClosingBraceLine(lines, i);
-      const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
-      symbols.push({
-        name,
-        kind: 'function',
-        file: relPath,
-        startLine: i + 1,
-        endLine,
-        implements: [],
-        callees,
-        signature: trimmed.replace(/\{$/, '').trim(),
-      });
-      continue;
-    }
-
-    // 2. Variable function expression or arrow function
-    const varFnMatch = trimmed.match(/^(?:export\s+)?(?:const|let|var)\s+([a-zA-Z0-9_$]+)\s*=\s*(?:async\s*)?(?:(?:\([^)]*\)|[a-zA-Z0-9_$]+)\s*=>|function\b)/);
-    if (varFnMatch) {
-      const name = varFnMatch[1];
-      const endLine = findClosingBraceLine(lines, i);
-      const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
-      symbols.push({
-        name,
-        kind: 'function',
-        file: relPath,
-        startLine: i + 1,
-        endLine,
-        implements: [],
-        callees,
-        signature: trimmed.replace(/\{$/, '').trim(),
-      });
-      continue;
-    }
-
-    // 3. Python def
-    if (isPython) {
       const pyDefMatch = trimmed.match(/^(?:async\s+)?def\s+([a-zA-Z0-9_]+)\s*\(/);
       if (pyDefMatch) {
         const name = pyDefMatch[1];
@@ -514,42 +652,744 @@ function parseFileSymbols(relPath, content) {
       }
     }
 
-    // 4. Rust fn
-    const rustFnMatch = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:const\s+)?fn\s+([a-zA-Z0-9_]+)\s*(?:<[^>]*>)?\s*\(/);
-    if (rustFnMatch) {
-      const name = rustFnMatch[1];
-      const endLine = findClosingBraceLine(lines, i);
-      const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
-      symbols.push({
-        name,
-        kind: 'function',
-        file: relPath,
-        startLine: i + 1,
-        endLine,
-        implements: [],
-        callees,
-        signature: trimmed.replace(/\{$/, '').trim(),
-      });
-      continue;
+    // Ruby
+    if (isRuby) {
+      const rbClassMatch = trimmed.match(/^class\s+([a-zA-Z0-9_:]+)(?:\s*<\s*([a-zA-Z0-9_:]+))?/);
+      if (rbClassMatch) {
+        const name = rbClassMatch[1].split('::').pop();
+        const base = rbClassMatch[2] ? rbClassMatch[2].split('::').pop() : null;
+        const endLine = findEndKeywordLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        const includes = [];
+        for (let j = i + 1; j < Math.min(endLine, lines.length); j++) {
+          const incMatch = lines[j].trim().match(/^include\s+([a-zA-Z0-9_:]+)/);
+          if (incMatch) {
+            includes.push(incMatch[1].split('::').pop());
+          }
+        }
+        symbols.push({
+          name,
+          kind: 'class',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          extends: base,
+          implements: includes,
+          callees,
+          signature: trimmed,
+        });
+        continue;
+      }
+
+      const rbModuleMatch = trimmed.match(/^module\s+([a-zA-Z0-9_:]+)/);
+      if (rbModuleMatch) {
+        const name = rbModuleMatch[1].split('::').pop();
+        const endLine = findEndKeywordLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        const includes = [];
+        for (let j = i + 1; j < Math.min(endLine, lines.length); j++) {
+          const incMatch = lines[j].trim().match(/^include\s+([a-zA-Z0-9_:]+)/);
+          if (incMatch) {
+            includes.push(incMatch[1].split('::').pop());
+          }
+        }
+        symbols.push({
+          name,
+          kind: 'module',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: includes,
+          callees,
+          signature: trimmed,
+        });
+        continue;
+      }
+
+      const rbDefMatch = trimmed.match(/^def\s+(?:self\.)?([a-zA-Z0-9_]+[?!]?)\s*(?:\(|$)/);
+      if (rbDefMatch) {
+        const name = rbDefMatch[1];
+        const endLine = findEndKeywordLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'function',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees,
+          signature: trimmed,
+        });
+        continue;
+      }
     }
 
-    // 5. Go func
-    const goFuncMatch = trimmed.match(/^func\s+(?:\([^)]*\)\s+)?([a-zA-Z0-9_]+)\s*\(/);
-    if (goFuncMatch) {
-      const name = goFuncMatch[1];
-      const endLine = findClosingBraceLine(lines, i);
-      const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
-      symbols.push({
-        name,
-        kind: 'function',
-        file: relPath,
-        startLine: i + 1,
-        endLine,
-        implements: [],
-        callees,
-        signature: trimmed.replace(/\{$/, '').trim(),
-      });
-      continue;
+    // Elixir
+    if (isElixir) {
+      const exModuleMatch = trimmed.match(/^defmodule\s+([a-zA-Z0-9_.]+)\s+do/);
+      if (exModuleMatch) {
+        const fullName = exModuleMatch[1];
+        const name = fullName.split('.').pop();
+        const endLine = findEndKeywordLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'module',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees,
+          signature: trimmed,
+        });
+        continue;
+      }
+
+      const exProtoMatch = trimmed.match(/^defprotocol\s+([a-zA-Z0-9_.]+)\s+do/);
+      if (exProtoMatch) {
+        const fullName = exProtoMatch[1];
+        const name = fullName.split('.').pop();
+        const endLine = findEndKeywordLine(lines, i);
+        symbols.push({
+          name,
+          kind: 'interface',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees: [],
+          signature: trimmed,
+        });
+        continue;
+      }
+
+      const exImplMatch = trimmed.match(/^defimpl\s+([a-zA-Z0-9_.]+)\s*,\s*for:\s*([a-zA-Z0-9_.]+)\s+do/);
+      if (exImplMatch) {
+        const proto = exImplMatch[1].split('.').pop();
+        const forType = exImplMatch[2].split('.').pop();
+        const endLine = findEndKeywordLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, forType);
+        symbols.push({
+          name: forType,
+          kind: 'impl',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [proto],
+          callees,
+          signature: trimmed,
+        });
+        continue;
+      }
+
+      const exDefMatch = trimmed.match(/^(?:def|defp)\s+([a-zA-Z0-9_]+[?!]?)\s*(?:\(|do\b|$)/);
+      if (exDefMatch) {
+        const name = exDefMatch[1];
+        const endLine = findEndKeywordLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'function',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees,
+          signature: trimmed,
+        });
+        continue;
+      }
+    }
+
+    // Lua
+    if (isLua) {
+      const luaFnMatch = trimmed.match(/^(?:local\s+)?function\s+(?:[a-zA-Z0-9_]+\.)?([a-zA-Z0-9_]+)\s*\(/);
+      if (luaFnMatch) {
+        const name = luaFnMatch[1];
+        const endLine = findEndKeywordLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'function',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees,
+          signature: trimmed,
+        });
+        continue;
+      }
+    }
+
+    // Shell
+    if (isShell) {
+      const shMatch = trimmed.match(/^(?:function\s+([a-zA-Z0-9_]+)(?:\s*\(\s*\))?|([a-zA-Z0-9_]+)\s*\(\s*\))\s*(?:\{|$)/);
+      if (shMatch) {
+        const name = shMatch[1] || shMatch[2];
+        if (name && !CALLEE_RESERVED_WORDS.has(name)) {
+          const endLine = trimmed.includes('{') ? findClosingBraceLine(lines, i) : i + 1;
+          const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+          symbols.push({
+            name,
+            kind: 'function',
+            file: relPath,
+            startLine: i + 1,
+            endLine,
+            implements: [],
+            callees,
+            signature: trimmed,
+          });
+          continue;
+        }
+      }
+    }
+
+    // SQL
+    if (isSql) {
+      const sqlMatch = trimmed.match(/^CREATE(?:\s+OR\s+REPLACE)?\s+(FUNCTION|PROCEDURE|TABLE|VIEW)(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:[a-zA-Z0-9_]+\.)?([a-zA-Z0-9_]+)/i);
+      if (sqlMatch) {
+        const kind = sqlMatch[1].toLowerCase();
+        const name = sqlMatch[2];
+        symbols.push({
+          name,
+          kind,
+          file: relPath,
+          startLine: i + 1,
+          endLine: i + 1,
+          implements: [],
+          callees: [],
+          signature: trimmed,
+        });
+        continue;
+      }
+    }
+
+    // Rust
+    if (isRust) {
+      const rustStructMatch = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?struct\s+([a-zA-Z0-9_]+)/);
+      if (rustStructMatch) {
+        const name = rustStructMatch[1];
+        const endLine = findClosingBraceLine(lines, i);
+        symbols.push({
+          name,
+          kind: 'struct',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees: [],
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      const rustTraitMatch = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?trait\s+([a-zA-Z0-9_]+)/);
+      if (rustTraitMatch) {
+        const name = rustTraitMatch[1];
+        const endLine = findClosingBraceLine(lines, i);
+        symbols.push({
+          name,
+          kind: 'trait',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees: [],
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      const rustEnumMatch = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?enum\s+([a-zA-Z0-9_]+)/);
+      if (rustEnumMatch) {
+        const name = rustEnumMatch[1];
+        const endLine = findClosingBraceLine(lines, i);
+        symbols.push({
+          name,
+          kind: 'enum',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees: [],
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      const rustImplMatch = trimmed.match(/^impl(?:\s*<[^>]*>)?\s+([a-zA-Z0-9_:]+)(?:\s+for\s+([a-zA-Z0-9_:]+))?/);
+      if (rustImplMatch) {
+        const traitName = rustImplMatch[2] ? rustImplMatch[1] : null;
+        const structName = rustImplMatch[2] ? rustImplMatch[2] : rustImplMatch[1];
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, structName);
+        symbols.push({
+          name: structName,
+          kind: 'impl',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: traitName ? [traitName] : [],
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      const rustFnMatch = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:const\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+([a-zA-Z0-9_]+)\s*(?:<[^>]*>)?\s*\(/);
+      if (rustFnMatch) {
+        const name = rustFnMatch[1];
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'function',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+    }
+
+    // Go
+    if (isGo) {
+      const goTypeMatch = trimmed.match(/^type\s+([a-zA-Z0-9_]+)\s+(struct|interface)\b/);
+      if (goTypeMatch) {
+        const name = goTypeMatch[1];
+        const kind = goTypeMatch[2];
+        const endLine = findClosingBraceLine(lines, i);
+        symbols.push({
+          name,
+          kind,
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees: [],
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      const goFuncMatch = trimmed.match(/^func\s+(?:\([^)]*\)\s+)?([a-zA-Z0-9_]+)\s*\(/);
+      if (goFuncMatch) {
+        const name = goFuncMatch[1];
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'function',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+    }
+
+    // Swift
+    if (isSwift) {
+      const swiftTypeMatch = trimmed.match(/^(?:(?:public|private|fileprivate|internal|open|final)\s+)*(class|struct|enum|protocol|actor|extension)\s+([a-zA-Z0-9_]+)(?:<[^>]*>)?(?:\s*:\s*([^{]+))?/);
+      if (swiftTypeMatch) {
+        const kind = swiftTypeMatch[1];
+        const name = swiftTypeMatch[2];
+        const rawProto = swiftTypeMatch[3];
+        const protos = rawProto ? rawProto.split(',').map(s => s.trim()).filter(Boolean) : [];
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: kind === 'protocol' ? 'interface' : kind,
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          extends: kind === 'class' ? (protos.length > 1 ? protos[0] : null) : null,
+          implements: kind === 'class' ? (protos.length > 1 ? protos.slice(1) : protos) : protos,
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      const swiftFuncMatch = trimmed.match(/^(?:(?:public|private|fileprivate|internal|open|static|class|override|mutating|async)\s+)*func\s+([a-zA-Z0-9_]+)\s*(?:<[^>]*>)?\s*\(/);
+      if (swiftFuncMatch) {
+        const name = swiftFuncMatch[1];
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'function',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+    }
+
+    // Kotlin
+    if (isKotlin) {
+      const ktClassMatch = trimmed.match(/^(?:(?:data|sealed|open|abstract|internal|public|private)\s+)*(class|interface|object)\s+([a-zA-Z0-9_]+)(?:<[^>]*>)?(?:\([^)]*\))?(?:\s*:\s*([^{]+))?/);
+      if (ktClassMatch) {
+        const kind = ktClassMatch[1];
+        const name = ktClassMatch[2];
+        const rawBases = ktClassMatch[3];
+        const bases = rawBases ? rawBases.split(',').map(s => s.replace(/\([^)]*\)/g, '').trim()).filter(Boolean) : [];
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: kind === 'object' ? 'class' : kind,
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          extends: bases[0] || null,
+          implements: bases.slice(1),
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      const ktFunMatch = trimmed.match(/^(?:(?:suspend|override|open|abstract|public|private|internal)\s+)*fun\s+(?:<[^>]*>\s*)?([a-zA-Z0-9_]+)\s*\(/);
+      if (ktFunMatch) {
+        const name = ktFunMatch[1];
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'function',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+    }
+
+    // Scala
+    if (isScala) {
+      const scalaClassMatch = trimmed.match(/^(?:case\s+)?(class|trait|object)\s+([a-zA-Z0-9_]+)(?:<[^>]*>)?(?:\s+extends\s+([a-zA-Z0-9_.]+))?(?:\s+with\s+([^{]+))?/);
+      if (scalaClassMatch) {
+        const kind = scalaClassMatch[1];
+        const name = scalaClassMatch[2];
+        const base = scalaClassMatch[3] ? scalaClassMatch[3].trim() : null;
+        const rawWith = scalaClassMatch[4];
+        const withList = rawWith ? rawWith.split(/\s+with\s+/).map(s => s.trim()).filter(Boolean) : [];
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: kind === 'trait' ? 'interface' : kind,
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          extends: base,
+          implements: withList,
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      const scalaDefMatch = trimmed.match(/^def\s+([a-zA-Z0-9_]+)(?:<[^>]*>)?\s*\(/);
+      if (scalaDefMatch) {
+        const name = scalaDefMatch[1];
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'function',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+    }
+
+    // JavaScript / TypeScript
+    if (isJsTs) {
+      // CommonJS module.exports = function name(...)
+      const cjsFnMatch = trimmed.match(/^module\.exports\s*=\s*(?:async\s+)?function\s+([a-zA-Z0-9_$]+)/);
+      if (cjsFnMatch) {
+        const name = cjsFnMatch[1];
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'function',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      // CommonJS (module.)exports.name = ...
+      const cjsExportMatch = trimmed.match(/^(?:module\.)?exports\.([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=\s*(?:async\s*)?(?:function|\([^)]*\)\s*=>|[a-zA-Z_$][a-zA-Z0-9_$]*\s*=>)/);
+      if (cjsExportMatch) {
+        const name = cjsExportMatch[1];
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'function',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      // Class definitions (JS / TS)
+      const classMatch = trimmed.match(/^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([a-zA-Z0-9_$]+)(?:\s+extends\s+([a-zA-Z0-9_$]+))?(?:\s+implements\s+([^{]+))?/);
+      if (classMatch) {
+        const name = classMatch[1];
+        const extendsClass = classMatch[2] || null;
+        const rawImplements = classMatch[3];
+        const implementsList = rawImplements
+          ? rawImplements.split(',').map(s => s.replace(/<[^>]*>/g, '').trim()).filter(Boolean)
+          : [];
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'class',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          extends: extendsClass,
+          implements: implementsList,
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      // Interfaces (TS)
+      const ifaceMatch = trimmed.match(/^(?:export\s+)?interface\s+([a-zA-Z0-9_$]+)(?:\s+extends\s+([^{]+))?/);
+      if (ifaceMatch) {
+        const name = ifaceMatch[1];
+        const rawExtends = ifaceMatch[2];
+        const extendsList = rawExtends
+          ? rawExtends.split(',').map(s => s.replace(/<[^>]*>/g, '').trim()).filter(Boolean)
+          : [];
+        const endLine = findClosingBraceLine(lines, i);
+        symbols.push({
+          name,
+          kind: 'interface',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          extends: extendsList[0] || null,
+          implements: extendsList,
+          callees: [],
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      // Enums
+      const enumMatch = trimmed.match(/^(?:export\s+)?(?:const\s+)?enum\s+([a-zA-Z0-9_$]+)/);
+      if (enumMatch) {
+        const name = enumMatch[1];
+        const endLine = findClosingBraceLine(lines, i);
+        symbols.push({
+          name,
+          kind: 'enum',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees: [],
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      // Types
+      const typeMatch = trimmed.match(/^(?:export\s+)?type\s+([a-zA-Z0-9_$]+)(?:<[^>]*>)?\s*=/);
+      if (typeMatch) {
+        const name = typeMatch[1];
+        symbols.push({
+          name,
+          kind: 'type',
+          file: relPath,
+          startLine: i + 1,
+          endLine: i + 1,
+          implements: [],
+          callees: [],
+          signature: trimmed.trim(),
+        });
+        continue;
+      }
+
+      // Standard function declaration
+      const fnMatch = trimmed.match(/^(?:export\s+)?(?:default\s+)?(?:async\s+)?function(?:\s*\*|\s+)([a-zA-Z0-9_$]+)\s*\(/);
+      if (fnMatch) {
+        const name = fnMatch[1];
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'function',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      // Variable function expression or arrow function
+      const varFnMatch = trimmed.match(/^(?:export\s+)?(?:const|let|var)\s+([a-zA-Z0-9_$]+)(?:\s*:\s*[^=]+)?\s*=\s*(?:async\s*)?(?:(?:\([^)]*\)|[a-zA-Z0-9_$]+)\s*=>|function\b)/);
+      if (varFnMatch) {
+        const name = varFnMatch[1];
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'function',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      // Class Methods, Getters/Setters & #private methods
+      if (trimmed.includes('{')) {
+        const strippedJs = trimmed.replace(/^(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)+/, '');
+        const methodMatch = strippedJs.match(/^(#?[a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?:<[^>]*>)?\s*\([^;()]*\)\s*(?::\s*[^{;=]+)?\s*\{/);
+        if (methodMatch) {
+          const name = methodMatch[1];
+          if (!CALLEE_RESERVED_WORDS.has(name) && name !== 'constructor') {
+            const endLine = findClosingBraceLine(lines, i);
+            const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+            symbols.push({
+              name,
+              kind: 'method',
+              file: relPath,
+              startLine: i + 1,
+              endLine,
+              implements: [],
+              callees,
+              signature: trimmed.replace(/\{$/, '').trim(),
+            });
+            continue;
+          }
+        }
+      }
+    }
+
+    // Java, C#, C++, PHP, Dart classes & methods
+    if (isJava || isCSharp || isCpp || isPhp || isDart) {
+      // Classes / interfaces / enums / records / structs
+      const typeDefMatch = trimmed.match(/^(?:(?:public|private|protected|internal|static|final|abstract|sealed|virtual|override|partial|readonly|open)\s+)*(class|interface|enum|record|struct)\s+([a-zA-Z0-9_]+)(?:<[^>]*>)?(?:\s+extends\s+([a-zA-Z0-9_.]+))?(?:\s+implements\s+([^{]+))?(?:\s*:\s*([^{]+))?/);
+      if (typeDefMatch) {
+        const kind = typeDefMatch[1];
+        const name = typeDefMatch[2];
+        let extendsName = typeDefMatch[3] ? typeDefMatch[3].trim() : null;
+        let implementsList = [];
+        if (typeDefMatch[4]) {
+          implementsList = typeDefMatch[4].split(',').map(s => s.trim()).filter(Boolean);
+        } else if (typeDefMatch[5]) {
+          const colonBases = typeDefMatch[5].split(',').map(s => s.replace(/\b(?:public|private|protected|internal)\b/g, '').trim()).filter(Boolean);
+          if (colonBases.length > 0) {
+            extendsName = colonBases[0];
+            implementsList = colonBases.slice(1);
+          }
+        }
+        const endLine = findClosingBraceLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: kind === 'record' ? 'class' : kind,
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          extends: extendsName,
+          implements: implementsList,
+          callees,
+          signature: trimmed.replace(/\{$/, '').trim(),
+        });
+        continue;
+      }
+
+      // PHP function
+      if (isPhp) {
+        const phpFnMatch = trimmed.match(/^(?:(?:public|private|protected|static)\s+)*function\s+([a-zA-Z0-9_]+)\s*\(/);
+        if (phpFnMatch) {
+          const name = phpFnMatch[1];
+          const endLine = findClosingBraceLine(lines, i);
+          const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+          symbols.push({
+            name,
+            kind: 'function',
+            file: relPath,
+            startLine: i + 1,
+            endLine,
+            implements: [],
+            callees,
+            signature: trimmed.replace(/\{$/, '').trim(),
+          });
+          continue;
+        }
+      }
+
+      // Typed methods
+      if (trimmed.includes('{')) {
+        const strippedMods = trimmed.replace(/^(?:(?:public|private|protected|internal|static|final|abstract|synchronized|virtual|override|async|inline|constexpr|extern|readonly|get|set)\s+)+/, '');
+        const typedMethodMatch = strippedMods.match(/^([A-Za-z_][\w:<>,.?[\]*&]*(?:\s+[A-Za-z_*&][\w:<>,.?[\]*&]*){0,3})\s+(?:([A-Za-z_]\w*)::)?([A-Za-z_]\w*)\s*\([^;()]*\)\s*(?:throws\s+[^{;]+|const\s*)?\{/);
+        if (typedMethodMatch) {
+          const methodName = typedMethodMatch[3];
+          if (!CALLEE_RESERVED_WORDS.has(methodName) && methodName !== 'if' && methodName !== 'for' && methodName !== 'while' && methodName !== 'switch' && methodName !== 'catch') {
+            const endLine = findClosingBraceLine(lines, i);
+            const callees = extractCalleesFromLines(lines, i, endLine - 1, methodName);
+            symbols.push({
+              name: methodName,
+              kind: 'method',
+              file: relPath,
+              startLine: i + 1,
+              endLine,
+              implements: [],
+              callees,
+              signature: trimmed.replace(/\{$/, '').trim(),
+            });
+            continue;
+          }
+        }
+      }
     }
   }
 
@@ -564,10 +1404,8 @@ export function scanProjectCodeIndex(projectDir, { maxFiles = 40 } = {}) {
 
   for (const relPath of files) {
     const fullPath = path.join(targetDir, relPath);
-    let content = '';
-    try {
-      content = fs.readFileSync(fullPath, 'utf8');
-    } catch {
+    const content = readBoundedFile(fullPath);
+    if (content === null) {
       continue;
     }
 
@@ -633,14 +1471,8 @@ export async function bootstrapProjectContext({
     const fullDocPath = path.join(targetDir, docFile);
     if (!fs.existsSync(fullDocPath)) continue;
 
-    let content = '';
-    try {
-      content = fs.readFileSync(fullDocPath, 'utf8');
-    } catch {
-      continue;
-    }
-
-    if (!content.trim()) continue;
+    const content = readBoundedFile(fullDocPath);
+    if (!content || !content.trim()) continue;
 
     try {
       const resp = await fetchImpl(`${effectiveApiUrl}/v1/memories/import`, {
@@ -670,16 +1502,24 @@ export async function bootstrapProjectContext({
     if (s.callees && s.callees.length > 0) {
       desc += ` calls: ${s.callees.slice(0, 10).join(', ')}`;
     }
+    const ctx = [
+      ['file', s.file],
+      ['symbol', s.name],
+      ['kind', s.kind],
+      ['line', String(s.startLine)],
+      ['lines', `${s.startLine}-${s.endLine}`],
+    ];
+    if (s.callees && s.callees.length > 0) {
+      ctx.push(['calls', s.callees.slice(0, 10).join(',')]);
+    }
+    if (s.implements && s.implements.length > 0) {
+      ctx.push(['implements', s.implements.join(',')]);
+    }
     return {
       content: desc,
       type: 'semantic',
       salience: 0.7,
-      context: [
-        ['file', s.file],
-        ['symbol', s.name],
-        ['kind', s.kind],
-        ['lines', `${s.startLine}-${s.endLine}`],
-      ],
+      context: ctx,
     };
   });
 
@@ -749,6 +1589,247 @@ export async function bootstrapProjectContext({
   };
 }
 
+function isTestFile(filePath) {
+  const normalized = filePath.replace(/\\/g, '/');
+  const baseName = path.basename(normalized);
+  const ext = path.extname(normalized).toLowerCase();
+
+  // Test directories
+  if (
+    normalized.startsWith('test/') ||
+    normalized.startsWith('tests/') ||
+    normalized.startsWith('spec/') ||
+    normalized.includes('/test/') ||
+    normalized.includes('/tests/') ||
+    normalized.includes('/spec/') ||
+    normalized.includes('__tests__/') ||
+    normalized.includes('src/test/')
+  ) {
+    return true;
+  }
+
+  // File naming patterns per language
+  if (baseName.includes('.test.') || baseName.includes('.spec.')) {
+    return true;
+  }
+  if (ext === '.go' && baseName.endsWith('_test.go')) {
+    return true;
+  }
+  if ((ext === '.py' || ext === '.pyi') && (baseName.startsWith('test_') || baseName.endsWith('_test.py'))) {
+    return true;
+  }
+  if (ext === '.java' && (baseName.endsWith('Test.java') || baseName.endsWith('Tests.java'))) {
+    return true;
+  }
+  if ((ext === '.kt' || ext === '.kts') && (baseName.endsWith('Test.kt') || baseName.endsWith('Tests.kt') || baseName.endsWith('Spec.kt'))) {
+    return true;
+  }
+  if (ext === '.scala' && (baseName.endsWith('Test.scala') || baseName.endsWith('Spec.scala'))) {
+    return true;
+  }
+  if (ext === '.cs' && (baseName.endsWith('Test.cs') || baseName.endsWith('Tests.cs'))) {
+    return true;
+  }
+  if (ext === '.rb' && (baseName.endsWith('_spec.rb') || baseName.endsWith('_test.rb'))) {
+    return true;
+  }
+  if (ext === '.exs' && baseName.endsWith('_test.exs')) {
+    return true;
+  }
+  if (ext === '.php' && baseName.endsWith('Test.php')) {
+    return true;
+  }
+  if (ext === '.dart' && baseName.endsWith('_test.dart')) {
+    return true;
+  }
+
+  return false;
+}
+
+function getCandidateTestPaths(relPath) {
+  const ext = path.extname(relPath).toLowerCase();
+  const baseName = path.basename(relPath, ext);
+  const dirName = path.dirname(relPath);
+
+  const candidates = [];
+  if (['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx'].includes(ext)) {
+    candidates.push(`test/${baseName}.test.mjs`);
+    candidates.push(`test/${baseName}.test.js`);
+    candidates.push(`test/${baseName}.test.ts`);
+    candidates.push(`tests/${baseName}.test.js`);
+    candidates.push(`tests/${baseName}.test.ts`);
+    candidates.push(`${dirName}/${baseName}.test${ext}`);
+    candidates.push(`${dirName}/${baseName}.spec${ext}`);
+  } else if (ext === '.py' || ext === '.pyi') {
+    candidates.push(`tests/test_${baseName}.py`);
+    candidates.push(`test/test_${baseName}.py`);
+    candidates.push(`${dirName}/test_${baseName}.py`);
+    candidates.push(`${dirName}/${baseName}_test.py`);
+  } else if (ext === '.go') {
+    candidates.push(`${dirName}/${baseName}_test.go`);
+    candidates.push(`test/${baseName}_test.go`);
+  } else if (ext === '.rs') {
+    candidates.push(`tests/${baseName}.rs`);
+    candidates.push(`tests/${baseName}_test.rs`);
+    candidates.push(`test/${baseName}.rs`);
+  } else if (ext === '.java') {
+    candidates.push(`src/test/java/${baseName}Test.java`);
+    candidates.push(`src/test/java/${baseName}Tests.java`);
+    candidates.push(`test/${baseName}Test.java`);
+    candidates.push(`tests/${baseName}Test.java`);
+  } else if (ext === '.kt' || ext === '.kts') {
+    candidates.push(`src/test/kotlin/${baseName}Test.kt`);
+    candidates.push(`test/${baseName}Test.kt`);
+    candidates.push(`test/${baseName}Spec.kt`);
+  } else if (ext === '.scala') {
+    candidates.push(`src/test/scala/${baseName}Spec.scala`);
+    candidates.push(`test/${baseName}Spec.scala`);
+    candidates.push(`test/${baseName}Test.scala`);
+  } else if (ext === '.cs') {
+    candidates.push(`tests/${baseName}Tests.cs`);
+    candidates.push(`test/${baseName}Tests.cs`);
+    candidates.push(`test/${baseName}Test.cs`);
+  } else if (ext === '.rb') {
+    candidates.push(`spec/${baseName}_spec.rb`);
+    candidates.push(`test/${baseName}_test.rb`);
+  } else if (ext === '.ex' || ext === '.exs') {
+    candidates.push(`test/${baseName}_test.exs`);
+  } else if (ext === '.php') {
+    candidates.push(`tests/${baseName}Test.php`);
+    candidates.push(`test/${baseName}Test.php`);
+  } else if (ext === '.dart') {
+    candidates.push(`test/${baseName}_test.dart`);
+  } else {
+    candidates.push(`test/${baseName}.test.js`);
+    candidates.push(`test/${baseName}.test.mjs`);
+  }
+  return candidates;
+}
+
+function getIdiomaticMissingTestPath(relPath) {
+  const ext = path.extname(relPath).toLowerCase();
+  const baseName = path.basename(relPath, ext);
+  const dirName = path.dirname(relPath);
+
+  if (['.js', '.mjs', '.cjs', '.jsx'].includes(ext)) {
+    return `test/${baseName}.test.mjs`;
+  }
+  if (['.ts', '.mts', '.cts', '.tsx'].includes(ext)) {
+    return `test/${baseName}.test.ts`;
+  }
+  if (ext === '.py' || ext === '.pyi') {
+    return `tests/test_${baseName}.py`;
+  }
+  if (ext === '.go') {
+    return `${dirName}/${baseName}_test.go`;
+  }
+  if (ext === '.rs') {
+    return `tests/${baseName}_test.rs`;
+  }
+  if (ext === '.java') {
+    return `src/test/java/${baseName}Test.java`;
+  }
+  if (ext === '.kt' || ext === '.kts') {
+    return `test/${baseName}Test.kt`;
+  }
+  if (ext === '.scala') {
+    return `test/${baseName}Spec.scala`;
+  }
+  if (ext === '.cs') {
+    return `tests/${baseName}Tests.cs`;
+  }
+  if (ext === '.rb') {
+    return `spec/${baseName}_spec.rb`;
+  }
+  if (ext === '.ex' || ext === '.exs') {
+    return `test/${baseName}_test.exs`;
+  }
+  if (ext === '.php') {
+    return `tests/${baseName}Test.php`;
+  }
+  if (ext === '.dart') {
+    return `test/${baseName}_test.dart`;
+  }
+  return `test/${baseName}.test.mjs`;
+}
+
+function extractStackFrames(text) {
+  if (typeof text !== 'string') return [];
+  const bounded = boundContent(String(text || ''));
+  const frames = [];
+  const seen = new Set();
+
+  function addFrame(file, lineStr) {
+    const line = parseInt(lineStr, 10);
+    if (!file || isNaN(line) || line <= 0) return;
+    const cleanFile = file.trim().replace(/^["']|["']$/g, '');
+    const key = `${cleanFile}:${line}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      frames.push({ file: cleanFile, line });
+    }
+  }
+
+  const extList = 'js|mjs|cjs|jsx|ts|mts|cts|tsx|py|pyi|rs|go|java|kt|kts|scala|cs|c|h|cpp|cc|cxx|hpp|hh|hxx|swift|dart|php|rb|ex|exs|lua|sh|sql';
+  const genRe = new RegExp(`(?<![\\w./\\\\-])([\\w./\\\\-]+\\.(?:${extList})):(\\d+)(?::\\d+)?`, 'i');
+
+  const rawLines = bounded.split(/\r?\n/);
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i].slice(0, 2000);
+    if (!line) continue;
+
+    // 1. Python: File "app.py", line 10
+    const pyMatch = line.match(/File\s+"([^"]+)",\s+line\s+(\d+)/);
+    if (pyMatch) {
+      addFrame(pyMatch[1], pyMatch[2]);
+      continue;
+    }
+
+    // 2. Java / Kotlin / Scala: (Cls.java:10)
+    const jvmMatch = line.match(/\(([\w./\\-]+\.(?:java|kt|kts|scala)):(\d+)\)/);
+    if (jvmMatch) {
+      addFrame(jvmMatch[1], jvmMatch[2]);
+      continue;
+    }
+
+    // 3. C#: in /path/File.cs:line 10
+    const csMatch = line.match(/\bin\s+([^\r\n:]+?\.cs):line\s+(\d+)/i);
+    if (csMatch) {
+      addFrame(csMatch[1], csMatch[2]);
+      continue;
+    }
+
+    // 4. PHP: File.php on line 10 OR File.php(10)
+    const phpMatch = line.match(/(?<![\w./\\-])([\w./\\-]+\.php)(?:\s+on\s+line\s+(\d+)|\((\d+)\))/i);
+    if (phpMatch) {
+      addFrame(phpMatch[1], phpMatch[2] || phpMatch[3]);
+      continue;
+    }
+
+    // 5. Rust: at src/lib.rs:10:5 OR --> src/lib.rs:10:5
+    const rustMatch = line.match(/(?:at\s+|-->\s+)([\w./\\-]+\.rs):(\d+)/);
+    if (rustMatch) {
+      addFrame(rustMatch[1], rustMatch[2]);
+      continue;
+    }
+
+    // 6. Ruby: file.rb:10:in
+    const rbMatch = line.match(/(?<![\w./\\-])([\w./\\-]+\.rb):(\d+):in\b/);
+    if (rbMatch) {
+      addFrame(rbMatch[1], rbMatch[2]);
+      continue;
+    }
+
+    // 7. General V8 / Go / C / C++ / Swift: file.ext:line
+    const genMatch = line.match(genRe);
+    if (genMatch) {
+      addFrame(genMatch[1], genMatch[2]);
+    }
+  }
+
+  return frames;
+}
+
 export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = process.cwd()) {
   const targetDir = path.resolve(args.project_dir || args.path || projectDir);
   const index = scanProjectCodeIndex(targetDir, { maxFiles: 100 });
@@ -761,6 +1842,12 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
       let matches = [];
       if (!q) {
         matches = [...index.files];
+      } else if (q.includes('*') || q.includes('?')) {
+        matches = index.files.filter(f => {
+          const fLower = f.toLowerCase();
+          const baseLower = path.basename(f).toLowerCase();
+          return wildcardMatch(fLower, q) || wildcardMatch(baseLower, q);
+        });
       } else {
         matches = index.files.filter(f => f.toLowerCase().includes(q) || path.basename(f).toLowerCase().includes(q));
       }
@@ -794,19 +1881,15 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
         };
       }
       const references = [];
-      const wordRegex = new RegExp(`\\b${target.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}\\b`);
+      const { testRe } = buildIdentifierRegex(target);
 
       for (const relPath of index.files) {
         const full = path.join(targetDir, relPath);
-        let content = '';
-        try {
-          content = fs.readFileSync(full, 'utf8');
-        } catch {
-          continue;
-        }
+        const content = readBoundedFile(full);
+        if (!content) continue;
         const lines = content.split(/\r?\n/);
         for (let i = 0; i < lines.length; i++) {
-          if (wordRegex.test(lines[i])) {
+          if (testRe.test(lines[i])) {
             const lineTrim = lines[i].trim();
             references.push({
               file: relPath,
@@ -1102,7 +2185,7 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
     }
 
     case 'implementors': {
-      const target = (args.symbol || args.target || args.trait || args.interface || '').trim();
+      const target = (args.symbol || args.interface_name || args.trait || args.target || args.interface || '').trim();
       const implementors = [];
 
       function matchesTrait(implName, searchTarget) {
@@ -1116,7 +2199,11 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
 
       if (target) {
         for (const sym of index.symbols) {
-          if (sym.implements && sym.implements.some(trait => matchesTrait(trait, target))) {
+          const allTraits = [...(sym.implements || [])];
+          if (sym.extends && (sym.kind === 'class' || sym.kind === 'struct' || sym.kind === 'interface')) {
+            allTraits.push(sym.extends);
+          }
+          if (allTraits.some(trait => matchesTrait(trait, target))) {
             implementors.push({
               name: sym.name,
               file: sym.file,
@@ -1180,22 +2267,51 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
       const uncoveredFiles = [];
       const missingTests = [];
 
+      const testFiles = index.files.filter(f => isTestFile(f));
+      const testReferencedSymbols = new Set();
+      for (const tf of testFiles) {
+        const fileEntry = index.fileMap.get(tf);
+        if (fileEntry && fileEntry.symbols) {
+          for (const s of fileEntry.symbols) {
+            if (s.callees) {
+              for (const c of s.callees) testReferencedSymbols.add(c);
+            }
+          }
+        }
+      }
+
       for (const relPath of index.files) {
-        if (relPath.startsWith('test/') || relPath.startsWith('tests/') || relPath.includes('.test.') || relPath.includes('.spec.')) {
+        if (isTestFile(relPath)) {
           continue;
         }
-        const baseName = path.basename(relPath, path.extname(relPath));
-        const testCandidate1 = `test/${baseName}.test.mjs`;
-        const testCandidate2 = `test/${baseName}.test.js`;
-        const testCandidate3 = `test/${baseName}.test.ts`;
-        const hasTest =
-          fs.existsSync(path.join(targetDir, testCandidate1)) ||
-          fs.existsSync(path.join(targetDir, testCandidate2)) ||
-          fs.existsSync(path.join(targetDir, testCandidate3));
+
+        const ext = path.extname(relPath).toLowerCase();
+        const fullSourcePath = path.join(targetDir, relPath);
+        const content = readBoundedFile(fullSourcePath);
+
+        // Rust inline tests #[cfg(test)] or mod tests
+        if (ext === '.rs' && content && (/#\[cfg\(test\)\]/.test(content) || /\bmod\s+tests\b/.test(content))) {
+          continue;
+        }
+
+        const candidates = getCandidateTestPaths(relPath);
+        let hasTest = candidates.some(c => fs.existsSync(path.join(targetDir, c)) || index.files.includes(c));
+
+        if (!hasTest) {
+          const fileEntry = index.fileMap.get(relPath);
+          if (fileEntry && fileEntry.symbols && fileEntry.symbols.length > 0) {
+            for (const sym of fileEntry.symbols) {
+              if (testReferencedSymbols.has(sym.name)) {
+                hasTest = true;
+                break;
+              }
+            }
+          }
+        }
 
         if (!hasTest) {
           uncoveredFiles.push(relPath);
-          missingTests.push(`test/${baseName}.test.mjs`);
+          missingTests.push(getIdiomaticMissingTestPath(relPath));
         }
       }
 
@@ -1231,24 +2347,26 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
       let touchesSignatures = false;
       const modifiedSymbols = [];
       const risks = [];
+      const sigRe = /\b(?:function|class|def|defp|defmodule|defprotocol|defimpl|fn|func|fun|interface|struct|trait|enum|record|protocol|actor|extension|module)\b/;
+      const symSigRe = /\b(?:function|class|def|defp|defmodule|defprotocol|defimpl|fn|func|fun|interface|struct|trait|enum|record|protocol|actor|extension|module)\s+([a-zA-Z_$][\w$]*[?!]?)/;
 
       if (diffText) {
         const diffLines = diffText.split(/\r?\n/);
         for (const dl of diffLines) {
           if (dl.startsWith('+') && !dl.startsWith('+++')) {
             additions++;
-            if (/\b(?:function|class|def|fn|func|interface|struct)\b/.test(dl)) {
+            if (sigRe.test(dl)) {
               touchesSignatures = true;
-              const symMatch = dl.match(/\b(?:function|class|def|fn|func|interface|struct)\s+([a-zA-Z0-9_$]+)/);
+              const symMatch = dl.match(symSigRe);
               if (symMatch && !modifiedSymbols.includes(symMatch[1])) {
                 modifiedSymbols.push(symMatch[1]);
               }
             }
           } else if (dl.startsWith('-') && !dl.startsWith('---')) {
             deletions++;
-            if (/\b(?:function|class|def|fn|func|interface|struct)\b/.test(dl)) {
+            if (sigRe.test(dl)) {
               touchesSignatures = true;
-              const symMatch = dl.match(/\b(?:function|class|def|fn|func|interface|struct)\s+([a-zA-Z0-9_$]+)/);
+              const symMatch = dl.match(symSigRe);
               if (symMatch && !modifiedSymbols.includes(symMatch[1])) {
                 modifiedSymbols.push(symMatch[1]);
               }
@@ -1363,16 +2481,13 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
       const potentialCauses = [];
       const matchedFiles = [];
 
-      const frameRegex = /([a-zA-Z0-9_./-]+\.(?:js|mjs|cjs|jsx|ts|tsx|py|rs|go)):(\d+)(?::(\d+))?/g;
-      let frameMatch;
-      while ((frameMatch = frameRegex.exec(errorText)) !== null) {
-        const filePath = frameMatch[1];
-        const line = Number(frameMatch[2]);
-        matchedFiles.push(filePath);
+      const frames = extractStackFrames(errorText);
+      for (const frame of frames) {
+        matchedFiles.push(frame.file);
         potentialCauses.push({
-          file: filePath,
-          line,
-          snippet: `Frame match at ${filePath}:${line}`,
+          file: frame.file,
+          line: frame.line,
+          snippet: `Frame match at ${frame.file}:${frame.line}`,
         });
       }
 
@@ -1456,6 +2571,7 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
       const modifiedSymbolNames = [];
       let additions = 0;
       let deletions = 0;
+      const sigRe = /\b(?:function|class|def|defp|defmodule|defprotocol|defimpl|fn|func|fun|interface|struct|trait|enum|record|protocol|actor|extension|module)\s+([a-zA-Z_$][\w$]*[?!]?)/;
 
       if (diffText) {
         const lines = diffText.split(/\r?\n/);
@@ -1465,13 +2581,13 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
             if (m && m[2]) filesChanged.push(m[2]);
           } else if (line.startsWith('+') && !line.startsWith('+++')) {
             additions++;
-            const fnMatch = line.match(/\b(?:function|class|def|fn|func|interface|struct)\s+([a-zA-Z0-9_$]+)/);
+            const fnMatch = line.match(sigRe);
             if (fnMatch && !modifiedSymbolNames.includes(fnMatch[1])) {
               modifiedSymbolNames.push(fnMatch[1]);
             }
           } else if (line.startsWith('-') && !line.startsWith('---')) {
             deletions++;
-            const fnMatch = line.match(/\b(?:function|class|def|fn|func|interface|struct)\s+([a-zA-Z0-9_$]+)/);
+            const fnMatch = line.match(sigRe);
             if (fnMatch && !modifiedSymbolNames.includes(fnMatch[1])) {
               modifiedSymbolNames.push(fnMatch[1]);
             }
@@ -1497,7 +2613,7 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
       let errorType = 'Error';
       let message = errorText;
 
-      const typeMatch = errorText.match(/^([A-Za-z0-9_]+Error):\s*(.*)/m);
+      const typeMatch = errorText.match(/^([A-Za-z0-9_.]+(?:Error|Exception)):\s*(.*)/m) || errorText.match(/^(panic):\s*(.*)/m);
       if (typeMatch) {
         errorType = typeMatch[1];
         message = typeMatch[2];
@@ -1515,14 +2631,19 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
       } else if (errorType === 'SyntaxError') {
         explanation = 'The code contains invalid syntax preventing parsing or compilation.';
         recommendedFix = 'Check brackets, quotes, or trailing commas near the error location.';
+      } else if (errorType.includes('NullPointer') || errorType.includes('NilPointer')) {
+        explanation = 'A null/nil pointer reference was dereferenced.';
+        recommendedFix = 'Add null/nil guard checks before dereferencing.';
+      } else if (errorType.includes('KeyError') || errorType.includes('IndexOutOf') || errorType.includes('ArrayIndex')) {
+        explanation = 'An invalid key or out-of-bounds index was accessed.';
+        recommendedFix = 'Check collection bounds or verify key existence before accessing.';
+      } else if (errorType.toLowerCase().includes('panic')) {
+        explanation = 'A runtime panic halted program execution.';
+        recommendedFix = 'Inspect failing assertion, unwrap call, or bounds check.';
       }
 
-      const frameRegex = /([a-zA-Z0-9_./-]+\.(?:js|mjs|cjs|jsx|ts|tsx|py|rs|go)):(\d+)(?::(\d+))?/g;
-      const matchedFrames = [];
-      let fm;
-      while ((fm = frameRegex.exec(errorText)) !== null) {
-        matchedFrames.push(`${fm[1]}:${fm[2]}`);
-      }
+      const frames = extractStackFrames(errorText);
+      const matchedFrames = frames.map(f => `${f.file}:${f.line}`);
       if (matchedFrames.length > 0) {
         explanation += ` Failing frames detected: ${Array.from(new Set(matchedFrames)).join(', ')}.`;
       }
@@ -1547,29 +2668,31 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
     case 'rename': {
       const oldName = (args.symbol || args.old_name || args.from || '').trim();
       const newName = (args.new_name || args.to || '').trim();
-      const limit = Number(args.limit) || 200;
-      const dryRun = args.dry_run !== false;
+      const limit = Number(args.limit) > 0 ? Number(args.limit) : 200;
       const worklist = [];
 
-      if (oldName && newName) {
-        const regex = new RegExp(`\\b${oldName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}\\b`, 'g');
+      const isValidOld = oldName && IDENTIFIER_REGEX.test(oldName);
+      const isValidNew = newName && IDENTIFIER_REGEX.test(newName);
+
+      if (isValidOld && isValidNew) {
+        const { testRe, replaceRe } = buildIdentifierRegex(oldName);
+
         for (const relPath of index.files) {
           const full = path.join(targetDir, relPath);
-          let content = '';
-          try {
-            content = fs.readFileSync(full, 'utf8');
-          } catch {
-            continue;
-          }
+          const content = readBoundedFile(full);
+          if (!content) continue;
           const lines = content.split(/\r?\n/);
+
           for (let i = 0; i < lines.length; i++) {
-            if (regex.test(lines[i])) {
+            const line = lines[i];
+            if (testRe.test(line)) {
+              const replacement = line.replace(replaceRe, () => newName);
               worklist.push({
                 file: relPath,
                 line: i + 1,
-                original: lines[i],
-                replacement: lines[i].replace(regex, newName),
-                snippet: lines[i].trim(),
+                original: line,
+                replacement,
+                snippet: line.trim(),
               });
             }
           }
@@ -1582,7 +2705,7 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
         symbol: oldName,
         old_name: oldName,
         new_name: newName,
-        dry_run: dryRun,
+        dry_run: true,
         worklist: limitedWorklist,
         total_occurrences: worklist.length,
         results: limitedWorklist,

@@ -506,6 +506,8 @@ describe('@kolivri/memoreal-mcp stdio Cloud Connector suite', () => {
     assert.match(helpRes, /--key/);
     assert.match(helpRes, /--tool/);
     assert.match(helpRes, /--api-url/);
+    assert.match(helpRes, /https:\/\/memoreal\.kolivri\.com/);
+    assert.doesNotMatch(helpRes, /https:\/\/memoria\.kolivri\.com/);
 
     const hRes = execFileSync(process.execPath, [SERVER_PATH, '-h'], { encoding: 'utf8' });
     assert.equal(hRes, helpRes);

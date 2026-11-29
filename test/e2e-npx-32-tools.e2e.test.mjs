@@ -181,6 +181,161 @@ export function doWork() {
   );
 }
 
+function setupPolyglotRepo(targetDir) {
+  fs.mkdirSync(targetDir, { recursive: true });
+  try {
+    cp.execFileSync('git', ['init', targetDir], { stdio: 'ignore' });
+  } catch {}
+
+  fs.writeFileSync(
+    path.join(targetDir, 'package.json'),
+    JSON.stringify({ name: 'polyglot-e2e-repo', version: '1.0.0' }, null, 2)
+  );
+
+  fs.writeFileSync(
+    path.join(targetDir, 'README.md'),
+    '# Polyglot Multi-Language E2E Repository\n'
+  );
+
+  const srcDir = path.join(targetDir, 'src');
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(srcDir, 'AuthService.ts'),
+    `export interface IAuthenticator {
+  login(token: string): Promise<boolean>;
+}
+
+export class AuthService implements IAuthenticator {
+  async login(token: string): Promise<boolean> {
+    verifyToken(token);
+    this.#hashSecret();
+    return true;
+  }
+
+  #hashSecret(): string {
+    return 'secret';
+  }
+}
+`
+  );
+
+  const libDir = path.join(targetDir, 'lib');
+  fs.mkdirSync(libDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(libDir, 'legacy.cjs'),
+    `exports.verifyToken = function(tok) {
+  return Boolean(tok);
+};
+`
+  );
+
+  const javaDir = path.join(srcDir, 'main', 'java');
+  fs.mkdirSync(javaDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(javaDir, 'OrderService.java'),
+    `public interface OrderProcessor {
+    void processOrder(String orderId);
+}
+
+public class OrderService implements OrderProcessor {
+    public void processOrder(String orderId) {
+        chargeCard();
+    }
+
+    private void chargeCard() {
+    }
+}
+`
+  );
+
+  const controllersDir = path.join(targetDir, 'Controllers');
+  fs.mkdirSync(controllersDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(controllersDir, 'BillingController.cs'),
+    `public interface IBillingHandler {
+    Task<Result> ChargeCard(string token);
+}
+
+public class BaseController {
+}
+
+public class BillingController : BaseController, IBillingHandler {
+    public async Task<Result> ChargeCard(string token) {
+        return await Task.FromResult(new Result());
+    }
+}
+`
+  );
+
+  const cmdApiDir = path.join(targetDir, 'cmd', 'api');
+  fs.mkdirSync(cmdApiDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(cmdApiDir, 'handler.go'),
+    `package api
+
+func HandleCheckout() {
+}
+`
+  );
+  fs.writeFileSync(
+    path.join(cmdApiDir, 'handler_test.go'),
+    `package api
+
+import "testing"
+
+func TestHandleCheckout(t *testing.T) {
+    HandleCheckout()
+}
+`
+  );
+
+  const appDir = path.join(targetDir, 'app');
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(appDir, 'worker.py'),
+    `class JobWorker:
+    def __init__(self):
+        pass
+
+async def run_job():
+    pass
+`
+  );
+
+  fs.writeFileSync(
+    path.join(srcDir, 'engine.rs'),
+    `pub trait Runner {
+    fn execute();
+}
+
+pub struct Engine;
+
+impl Runner for Engine {
+    pub fn execute() {
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_engine() {}
+}
+`
+  );
+
+  const modelsDir = path.join(appDir, 'models');
+  fs.mkdirSync(modelsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(modelsDir, 'invoice.rb'),
+    `class Invoice < ApplicationRecord
+  def overdue?
+    true
+  end
+end
+`
+  );
+}
+
 describe('End-to-End npx Onboarding, Auto-Hooks, Cold-Start Bootstrap, 32-Tool Stdio & CI Suite', () => {
   let mockServer;
   let mockUrl;
@@ -810,6 +965,344 @@ describe('End-to-End npx Onboarding, Auto-Hooks, Cold-Start Bootstrap, 32-Tool S
     } finally {
       fs.rmSync(tempHome, { recursive: true, force: true });
       fs.rmSync(tempRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies polyglot multi-language end-to-end MCP flow across TypeScript, Java, C#, Go, Python, Rust, and Ruby', async () => {
+    const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-e2e-polyglot-home-'));
+    const tempRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-e2e-polyglot-repo-'));
+
+    try {
+      setupPolyglotRepo(tempRepo);
+
+      const client = createStdioMcpClient(
+        {
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_URL: mockUrl,
+          MEMOREAL_API_KEY: 'mem_dev_polyglot_e2e_key_888',
+        },
+        tempRepo
+      );
+
+      try {
+        await client.request('initialize', {
+          protocolVersion: '2024-11-05',
+          clientInfo: { name: 'Polyglot-E2E-Suite', version: '1.1.0' },
+          capabilities: {},
+        });
+
+        // 1. bootstrap_project
+        const bootstrapRes = await client.request('tools/call', {
+          name: 'bootstrap_project',
+          arguments: {
+            project_dir: tempRepo,
+            write_ide_rules: true,
+          },
+        });
+
+        assert.equal(bootstrapRes.result.isError, false);
+        const bootstrapData = bootstrapRes.result.structuredContent;
+        assert.equal(bootstrapData.bootstrapped, true);
+        assert.ok(
+          bootstrapData.symbolsIndexed >= 8,
+          `Expected >= 8 symbols indexed, got ${bootstrapData.symbolsIndexed}`
+        );
+
+        assert.ok(mockState.batchRequests.length >= 1, 'Cloud /v1/memories/batch must be called');
+        const lastBatchReq = mockState.batchRequests[mockState.batchRequests.length - 1];
+        const allContextTuples = (lastBatchReq.body.memories || []).flatMap((m) => m.context || []);
+
+        assert.ok(
+          allContextTuples.some((t) => t[0] === 'line' && typeof t[1] === 'string'),
+          'Context tuples must include ["line", ...]'
+        );
+        assert.ok(
+          allContextTuples.some((t) => t[0] === 'calls' && typeof t[1] === 'string'),
+          'Context tuples must include ["calls", ...]'
+        );
+        assert.ok(
+          allContextTuples.some((t) => t[0] === 'implements' && typeof t[1] === 'string'),
+          'Context tuples must include ["implements", ...]'
+        );
+
+        // 2. find_file
+        const findJavaRes = await client.request('tools/call', {
+          name: 'find_file',
+          arguments: { query: '*.java', project_dir: tempRepo },
+        });
+        assert.equal(findJavaRes.result.isError, false);
+        const javaFiles = findJavaRes.result.structuredContent.files || [];
+        assert.ok(
+          javaFiles.some((f) => f.includes('OrderService.java')),
+          `Expected find_file (*.java) to find OrderService.java, got: ${JSON.stringify(javaFiles)}`
+        );
+
+        const findGoRes = await client.request('tools/call', {
+          name: 'find_file',
+          arguments: { query: 'cmd/**/*.go', project_dir: tempRepo },
+        });
+        assert.equal(findGoRes.result.isError, false);
+        const goFiles = findGoRes.result.structuredContent.files || [];
+        assert.ok(
+          goFiles.some((f) => f.includes('handler.go')),
+          `Expected find_file (cmd/**/*.go) to find handler.go, got: ${JSON.stringify(goFiles)}`
+        );
+
+        const findGoExactRes = await client.request('tools/call', {
+          name: 'find_file',
+          arguments: { query: 'handler.go', project_dir: tempRepo },
+        });
+        assert.equal(findGoExactRes.result.isError, false);
+        assert.ok(
+          (findGoExactRes.result.structuredContent.files || []).some((f) => f.includes('handler.go'))
+        );
+
+        // 3. implementors
+        const implAuthRes = await client.request('tools/call', {
+          name: 'implementors',
+          arguments: { symbol: 'IAuthenticator', project_dir: tempRepo },
+        });
+        assert.equal(implAuthRes.result.isError, false);
+        assert.ok(
+          (implAuthRes.result.structuredContent.implementors || []).some((i) => i.name === 'AuthService'),
+          'implementors(IAuthenticator) must include AuthService'
+        );
+
+        const implOrderRes = await client.request('tools/call', {
+          name: 'implementors',
+          arguments: { symbol: 'OrderProcessor', project_dir: tempRepo },
+        });
+        assert.equal(implOrderRes.result.isError, false);
+        assert.ok(
+          (implOrderRes.result.structuredContent.implementors || []).some((i) => i.name === 'OrderService'),
+          'implementors(OrderProcessor) must include OrderService'
+        );
+
+        const implBillingRes = await client.request('tools/call', {
+          name: 'implementors',
+          arguments: { symbol: 'IBillingHandler', project_dir: tempRepo },
+        });
+        assert.equal(implBillingRes.result.isError, false);
+        assert.ok(
+          (implBillingRes.result.structuredContent.implementors || []).some((i) => i.name === 'BillingController'),
+          'implementors(IBillingHandler) must include BillingController'
+        );
+
+        const implRunnerRes = await client.request('tools/call', {
+          name: 'implementors',
+          arguments: { symbol: 'Runner', project_dir: tempRepo },
+        });
+        assert.equal(implRunnerRes.result.isError, false);
+        assert.ok(
+          (implRunnerRes.result.structuredContent.implementors || []).some((i) => i.name === 'Engine'),
+          'implementors(Runner) must include Engine'
+        );
+
+        // 4. call_tree
+        const callTreeLoginRes = await client.request('tools/call', {
+          name: 'call_tree',
+          arguments: { symbol: 'login', direction: 'out', project_dir: tempRepo },
+        });
+        assert.equal(callTreeLoginRes.result.isError, false);
+        const loginTree = callTreeLoginRes.result.structuredContent.tree;
+        assert.equal(loginTree?.name, 'login');
+        assert.ok(
+          (loginTree?.children || []).some((c) => c.name === 'verifyToken'),
+          'call_tree(login, out) must have verifyToken in children'
+        );
+
+        const callTreeOrderRes = await client.request('tools/call', {
+          name: 'call_tree',
+          arguments: { symbol: 'processOrder', direction: 'out', project_dir: tempRepo },
+        });
+        assert.equal(callTreeOrderRes.result.isError, false);
+        const orderTree = callTreeOrderRes.result.structuredContent.tree;
+        assert.equal(orderTree?.name, 'processOrder');
+        assert.ok(
+          (orderTree?.children || []).some((c) => c.name === 'chargeCard'),
+          'call_tree(processOrder, out) must have chargeCard in children'
+        );
+
+        // 5. test_gaps
+        const testGapsRes = await client.request('tools/call', {
+          name: 'test_gaps',
+          arguments: { project_dir: tempRepo },
+        });
+        assert.equal(testGapsRes.result.isError, false);
+        const gapsData = testGapsRes.result.structuredContent;
+        const uncovered = gapsData.uncovered_files || [];
+        const missing = gapsData.missing_tests || [];
+
+        assert.equal(
+          uncovered.some((f) => f.includes('handler.go')),
+          false,
+          'cmd/api/handler.go (covered by handler_test.go) must NOT be flagged as uncovered'
+        );
+        assert.equal(
+          uncovered.some((f) => f.includes('engine.rs')),
+          false,
+          'src/engine.rs (covered by #[cfg(test)]) must NOT be flagged as uncovered'
+        );
+
+        assert.ok(
+          uncovered.some((f) => f.includes('OrderService.java')),
+          'OrderService.java must be flagged as uncovered'
+        );
+        assert.ok(
+          uncovered.some((f) => f.includes('worker.py')),
+          'app/worker.py must be flagged as uncovered'
+        );
+        assert.ok(
+          uncovered.some((f) => f.includes('invoice.rb')),
+          'app/models/invoice.rb must be flagged as uncovered'
+        );
+
+        assert.ok(
+          missing.some((t) => t.includes('OrderServiceTest.java')),
+          'Missing tests must suggest OrderServiceTest.java'
+        );
+        assert.ok(
+          missing.some((t) => t.includes('test_worker.py')),
+          'Missing tests must suggest test_worker.py'
+        );
+        assert.ok(
+          missing.some((t) => t.includes('invoice_spec.rb')),
+          'Missing tests must suggest invoice_spec.rb'
+        );
+
+        // 6. root_cause & explain_error
+        const combinedTrace = `File "app/worker.py", line 4, in run_job
+at OrderService.processOrder(OrderService.java:3)
+panicked at src/engine.rs:5:9`;
+
+        const rootCauseRes = await client.request('tools/call', {
+          name: 'root_cause',
+          arguments: { id: combinedTrace, project_dir: tempRepo },
+        });
+        assert.equal(rootCauseRes.result.isError, false);
+        const rcData = rootCauseRes.result.structuredContent;
+        assert.ok(rcData.causes.length >= 3, 'Must identify all 3 stack frames');
+        assert.ok(rcData.matched_files.some((f) => f.includes('app/worker.py')));
+        assert.ok(rcData.matched_files.some((f) => f.includes('OrderService.java')));
+        assert.ok(rcData.matched_files.some((f) => f.includes('src/engine.rs')));
+
+        const explainErrorRes = await client.request('tools/call', {
+          name: 'explain_error',
+          arguments: { error: combinedTrace, project_dir: tempRepo },
+        });
+        assert.equal(explainErrorRes.result.isError, false);
+        const eeData = explainErrorRes.result.structuredContent;
+        assert.ok(eeData.explanation && eeData.explanation.length > 0);
+        assert.ok(eeData.suggested_fix || eeData.recommended_fix);
+        assert.ok(
+          eeData.explanation.includes('worker.py') ||
+          eeData.explanation.includes('OrderService.java') ||
+          eeData.explanation.includes('engine.rs')
+        );
+
+        // 7. rename
+        const renameRubyRes = await client.request('tools/call', {
+          name: 'rename',
+          arguments: {
+            symbol: 'overdue?',
+            new_name: 'past_due?',
+            project_dir: tempRepo,
+            dry_run: true,
+          },
+        });
+        assert.equal(renameRubyRes.result.isError, false);
+        const rubyWorklist = renameRubyRes.result.structuredContent.worklist || [];
+        assert.ok(rubyWorklist.length >= 1, 'Rename overdue? must return worklist entries');
+        assert.ok(
+          rubyWorklist.some((w) => w.file.includes('invoice.rb') && w.replacement.includes('past_due?')),
+          'Ruby rename must replace overdue? with past_due? in invoice.rb'
+        );
+
+        const renameTokenRes = await client.request('tools/call', {
+          name: 'rename',
+          arguments: {
+            symbol: 'verifyToken',
+            new_name: 'validateJwt',
+            project_dir: tempRepo,
+            dry_run: true,
+          },
+        });
+        assert.equal(renameTokenRes.result.isError, false);
+        const tokenWorklist = renameTokenRes.result.structuredContent.worklist || [];
+        assert.ok(tokenWorklist.length >= 2, 'Rename verifyToken must find occurrences in TS and CJS');
+        assert.ok(
+          tokenWorklist.some((w) => w.file.includes('AuthService.ts') && w.replacement.includes('validateJwt')),
+          'Rename must update verifyToken in AuthService.ts'
+        );
+        assert.ok(
+          tokenWorklist.some((w) => w.file.includes('legacy.cjs') && w.replacement.includes('validateJwt')),
+          'Rename must update verifyToken in legacy.cjs'
+        );
+      } finally {
+        await client.close();
+      }
+    } finally {
+      fs.rmSync(tempHome, { recursive: true, force: true });
+      fs.rmSync(tempRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies npm pack --dry-run --json excludes test/, prd/, .github/, .actor/, and Dockerfile while retaining runtime and IDE assets', () => {
+    const stdout = cp.execFileSync('npm', ['pack', '--dry-run', '--json'], {
+      cwd: PKG_ROOT,
+      encoding: 'utf8',
+    });
+
+    const packInfo = JSON.parse(stdout);
+    assert.ok(Array.isArray(packInfo) && packInfo.length > 0);
+    const packedFiles = packInfo[0].files.map((f) => f.path);
+
+    const expectedIncluded = [
+      'src/server.mjs',
+      'src/bootstrap.mjs',
+      'bin/memoreal-ns',
+      'hooks/hooks.json',
+      'opencode/memoreal-hooks.js',
+      'rules/memoreal.mdc',
+      'CLAUDE.md',
+      'package.json',
+      'README.md',
+      'LICENSE',
+    ];
+
+    for (const reqFile of expectedIncluded) {
+      assert.ok(
+        packedFiles.includes(reqFile),
+        `Packed tarball must include ${reqFile}`
+      );
+    }
+
+    for (const packedFile of packedFiles) {
+      assert.equal(
+        packedFile.startsWith('test/'),
+        false,
+        `Tarball must NOT contain test file: ${packedFile}`
+      );
+      assert.equal(
+        packedFile.startsWith('prd/'),
+        false,
+        `Tarball must NOT contain prd file: ${packedFile}`
+      );
+      assert.equal(
+        packedFile.startsWith('.github/'),
+        false,
+        `Tarball must NOT contain .github file: ${packedFile}`
+      );
+      assert.equal(
+        packedFile.startsWith('.actor/'),
+        false,
+        `Tarball must NOT contain .actor file: ${packedFile}`
+      );
+      assert.notEqual(
+        packedFile,
+        'Dockerfile',
+        'Tarball must NOT contain Dockerfile'
+      );
     }
   });
 });
