@@ -153,3 +153,18 @@ Today: 2026-11-29
   ]
 }
 ```
+
+---
+
+## Implementation Results
+
+- **Wave 0 (`WS-1`, `WS-3`, `WS-6`)**:
+  - **`WS-1` (`src/bootstrap.mjs`, `test/bootstrap.test.mjs` — `39/39` passing)**: Added full JS/TS (ESM, CommonJS, class methods, getters/setters, `#private`, `.js/.mjs/.cjs/.jsx/.ts/.mts/.cts/.tsx`) and polyglot 15+ language support (Python, Rust, Go, Java, Kotlin, C#, C/C++, Swift, PHP, Ruby, Scala, Dart, Elixir, Lua, Shell, SQL), `['line']`/`['calls']`/`['implements']` batch tuples, `200KB`/`5,000`-line/`2,000`-char bounds, linear `wildcardMatch` (`< 3ms`), polyglot `test_gaps` & stack-frame parsers, and Unicode/Ruby/PHP-safe `rename`.
+  - **`WS-3` (`package.json`, `.github/workflows/ci.yml` — `16/16` passing)**: Added `"files"` allowlist (excluding `test/`, `prd/`, `.github/`, `.actor/`, `Dockerfile`) and `permissions: contents: read`.
+  - **`WS-6` (`src/server.mjs`, `test/memoria-mcp.test.mjs` — `11/11` passing)**: Updated CLI `--help` default URL to `https://memoreal.kolivri.com`.
+- **Wave 1 (`WS-7` — `test/e2e-npx-32-tools.e2e.test.mjs` — `4/4` passing)**:
+  - Verified end-to-end polyglot MCP stdio flow across TypeScript, CommonJS, Java, C#, Go, Python, Rust, and Ruby plus `npm pack --dry-run --json` tarball verification.
+- **Full Workspace Verification (`npm test`)**:
+  - `181/181` tests passing across `39` suites (`0` failures).
+- **Summary of Deviations**:
+  - Zero deviations from the specification.
