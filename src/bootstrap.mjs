@@ -128,9 +128,7 @@ const MAX_FILE_LINES = 5_000;
 const MAX_LINE_CHARS = 2_000;
 const IDENTIFIER_REGEX = /^(?:#?[\p{ID_Start}_$][\p{ID_Continue}$]*[?!]?)$/u;
 
-export function wildcardMatch(text, rawPattern) {
-  if (typeof text !== 'string' || typeof rawPattern !== 'string') return false;
-  const pattern = rawPattern.length > 256 ? rawPattern.slice(0, 256) : rawPattern;
+function linearGlob(text, pattern) {
   const tLen = text.length;
   const pLen = pattern.length;
 
@@ -163,6 +161,35 @@ export function wildcardMatch(text, rawPattern) {
   return pIdx === pLen;
 }
 
+export function wildcardMatch(text, rawPattern) {
+  if (typeof text !== 'string' || typeof rawPattern !== 'string') return false;
+  const normText = text.replace(/\\/g, '/');
+  let p = rawPattern.replace(/\\/g, '/');
+  if (p.length > 256) p = p.slice(0, 256);
+
+  p = p.replace(/\*{3,}/g, '**');
+
+  if (!p.includes('**/')) {
+    return linearGlob(normText, p.replace(/\*\*+/g, '*'));
+  }
+
+  const patterns = new Set();
+  patterns.add(p);
+  const zeroDir = p.replace(/^(\*\*\/?)+/, '').replace(/\/\*\*(\/|$)/g, '/');
+  patterns.add(zeroDir);
+  patterns.add(p.replace(/\*\*\//g, ''));
+  patterns.add(p.replace(/\*\*\//g, '*/'));
+
+  for (const pat of patterns) {
+    const collapsed = pat.replace(/\*\*+/g, '*');
+    if (linearGlob(normText, collapsed)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function buildIdentifierRegex(symbol) {
   const escaped = symbol.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
   const pattern = `(?<![\\p{ID_Continue}$#])${escaped}(?![\\p{ID_Continue}$])`;
@@ -191,10 +218,28 @@ function boundContent(raw) {
 
 function readBoundedFile(filePath) {
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return '';
+    }
+    const maxBytes = MAX_FILE_CHARS * 4;
+    const buf = Buffer.alloc(Math.min(st.size, maxBytes));
+    let fd;
+    let bytesRead = 0;
+    try {
+      fd = fs.openSync(filePath, 'r');
+      bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
+    }
+    const raw = buf.toString('utf8', 0, bytesRead);
     return boundContent(raw);
   } catch {
-    return null;
+    return '';
   }
 }
 
@@ -331,10 +376,20 @@ function collectSourceFiles(projectDir, { maxFiles = 40 } = {}) {
       if (entry.name.startsWith('.') && entry.name !== '.cursorrules' && entry.name !== '.windsurfrules') {
         continue;
       }
+      if (entry.isSymbolicLink()) {
+        continue;
+      }
+      const full = path.join(dirPath, entry.name);
+      try {
+        const st = fs.lstatSync(full);
+        if (st.isSymbolicLink()) continue;
+      } catch {
+        continue;
+      }
       const relPath = relativePrefix ? `${relativePrefix}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name)) continue;
-        walkDir(path.join(dirPath, entry.name), relPath);
+        walkDir(full, relPath);
       } else if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();
         if (CODE_EXTENSIONS.has(ext)) {
@@ -349,6 +404,14 @@ function collectSourceFiles(projectDir, { maxFiles = 40 } = {}) {
     const topEntries = fs.readdirSync(projectDir, { withFileTypes: true });
     topEntries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of topEntries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(projectDir, entry.name);
+      try {
+        const st = fs.lstatSync(full);
+        if (st.isSymbolicLink()) continue;
+      } catch {
+        continue;
+      }
       if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();
         if (CODE_EXTENSIONS.has(ext)) {
@@ -365,14 +428,13 @@ function collectSourceFiles(projectDir, { maxFiles = 40 } = {}) {
   for (const subDir of priorityDirs) {
     scannedDirs.add(subDir);
     const fullSub = path.join(projectDir, subDir);
-    if (fs.existsSync(fullSub)) {
-      try {
-        const st = fs.statSync(fullSub);
-        if (st.isDirectory()) {
-          walkDir(fullSub, subDir);
-        }
-      } catch {}
-    }
+    try {
+      const st = fs.lstatSync(fullSub);
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        walkDir(fullSub, subDir);
+      }
+    } catch {}
   }
 
   // 3. Scan remaining non-hidden, non-SKIP_DIRS top-level directories
@@ -380,11 +442,19 @@ function collectSourceFiles(projectDir, { maxFiles = 40 } = {}) {
     const topEntries = fs.readdirSync(projectDir, { withFileTypes: true });
     topEntries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of topEntries) {
+      if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name) || scannedDirs.has(entry.name)) {
           continue;
         }
-        walkDir(path.join(projectDir, entry.name), entry.name);
+        const full = path.join(projectDir, entry.name);
+        try {
+          const st = fs.lstatSync(full);
+          if (st.isSymbolicLink()) continue;
+        } catch {
+          continue;
+        }
+        walkDir(full, entry.name);
       }
     }
   } catch {}
@@ -512,6 +582,8 @@ function parseFileSymbols(relPath, content) {
   const isRuby = ext === '.rb';
   const isElixir = ext === '.ex' || ext === '.exs';
   const isLua = ext === '.lua';
+  const isShell = ['.sh', '.bash', '.zsh'].includes(ext);
+  const isSql = ext === '.sql';
   const isJsTs = ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx'].includes(ext);
   const isJava = ext === '.java';
   const isKotlin = ext === '.kt' || ext === '.kts';
@@ -588,6 +660,13 @@ function parseFileSymbols(relPath, content) {
         const base = rbClassMatch[2] ? rbClassMatch[2].split('::').pop() : null;
         const endLine = findEndKeywordLine(lines, i);
         const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        const includes = [];
+        for (let j = i + 1; j < Math.min(endLine, lines.length); j++) {
+          const incMatch = lines[j].trim().match(/^include\s+([a-zA-Z0-9_:]+)/);
+          if (incMatch) {
+            includes.push(incMatch[1].split('::').pop());
+          }
+        }
         symbols.push({
           name,
           kind: 'class',
@@ -595,7 +674,7 @@ function parseFileSymbols(relPath, content) {
           startLine: i + 1,
           endLine,
           extends: base,
-          implements: [],
+          implements: includes,
           callees,
           signature: trimmed,
         });
@@ -607,13 +686,20 @@ function parseFileSymbols(relPath, content) {
         const name = rbModuleMatch[1].split('::').pop();
         const endLine = findEndKeywordLine(lines, i);
         const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        const includes = [];
+        for (let j = i + 1; j < Math.min(endLine, lines.length); j++) {
+          const incMatch = lines[j].trim().match(/^include\s+([a-zA-Z0-9_:]+)/);
+          if (incMatch) {
+            includes.push(incMatch[1].split('::').pop());
+          }
+        }
         symbols.push({
           name,
           kind: 'module',
           file: relPath,
           startLine: i + 1,
           endLine,
-          implements: [],
+          implements: includes,
           callees,
           signature: trimmed,
         });
@@ -710,6 +796,70 @@ function parseFileSymbols(relPath, content) {
           endLine,
           implements: [],
           callees,
+          signature: trimmed,
+        });
+        continue;
+      }
+    }
+
+    // Lua
+    if (isLua) {
+      const luaFnMatch = trimmed.match(/^(?:local\s+)?function\s+(?:[a-zA-Z0-9_]+\.)?([a-zA-Z0-9_]+)\s*\(/);
+      if (luaFnMatch) {
+        const name = luaFnMatch[1];
+        const endLine = findEndKeywordLine(lines, i);
+        const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+        symbols.push({
+          name,
+          kind: 'function',
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          implements: [],
+          callees,
+          signature: trimmed,
+        });
+        continue;
+      }
+    }
+
+    // Shell
+    if (isShell) {
+      const shMatch = trimmed.match(/^(?:function\s+([a-zA-Z0-9_]+)(?:\s*\(\s*\))?|([a-zA-Z0-9_]+)\s*\(\s*\))\s*(?:\{|$)/);
+      if (shMatch) {
+        const name = shMatch[1] || shMatch[2];
+        if (name && !CALLEE_RESERVED_WORDS.has(name)) {
+          const endLine = trimmed.includes('{') ? findClosingBraceLine(lines, i) : i + 1;
+          const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+          symbols.push({
+            name,
+            kind: 'function',
+            file: relPath,
+            startLine: i + 1,
+            endLine,
+            implements: [],
+            callees,
+            signature: trimmed,
+          });
+          continue;
+        }
+      }
+    }
+
+    // SQL
+    if (isSql) {
+      const sqlMatch = trimmed.match(/^CREATE(?:\s+OR\s+REPLACE)?\s+(FUNCTION|PROCEDURE|TABLE|VIEW)(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:[a-zA-Z0-9_]+\.)?([a-zA-Z0-9_]+)/i);
+      if (sqlMatch) {
+        const kind = sqlMatch[1].toLowerCase();
+        const name = sqlMatch[2];
+        symbols.push({
+          name,
+          kind,
+          file: relPath,
+          startLine: i + 1,
+          endLine: i + 1,
+          implements: [],
+          callees: [],
           signature: trimmed,
         });
         continue;
@@ -1138,23 +1288,26 @@ function parseFileSymbols(relPath, content) {
       }
 
       // Class Methods, Getters/Setters & #private methods
-      const methodMatch = trimmed.match(/^(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*(#?[a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?:<[^>]*>)?\s*\([^;]*\)\s*(?::\s*[^{;=]+)?\s*\{/);
-      if (methodMatch) {
-        const name = methodMatch[1];
-        if (!CALLEE_RESERVED_WORDS.has(name) && name !== 'constructor') {
-          const endLine = findClosingBraceLine(lines, i);
-          const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
-          symbols.push({
-            name,
-            kind: 'method',
-            file: relPath,
-            startLine: i + 1,
-            endLine,
-            implements: [],
-            callees,
-            signature: trimmed.replace(/\{$/, '').trim(),
-          });
-          continue;
+      if (trimmed.includes('{')) {
+        const strippedJs = trimmed.replace(/^(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)+/, '');
+        const methodMatch = strippedJs.match(/^(#?[a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?:<[^>]*>)?\s*\([^;()]*\)\s*(?::\s*[^{;=]+)?\s*\{/);
+        if (methodMatch) {
+          const name = methodMatch[1];
+          if (!CALLEE_RESERVED_WORDS.has(name) && name !== 'constructor') {
+            const endLine = findClosingBraceLine(lines, i);
+            const callees = extractCalleesFromLines(lines, i, endLine - 1, name);
+            symbols.push({
+              name,
+              kind: 'method',
+              file: relPath,
+              startLine: i + 1,
+              endLine,
+              implements: [],
+              callees,
+              signature: trimmed.replace(/\{$/, '').trim(),
+            });
+            continue;
+          }
         }
       }
     }
@@ -1215,23 +1368,26 @@ function parseFileSymbols(relPath, content) {
       }
 
       // Typed methods
-      const typedMethodMatch = trimmed.match(/^(?:(?:public|private|protected|internal|static|final|abstract|synchronized|virtual|override|async|inline|constexpr|extern)\s+)*(?:[a-zA-Z_][\w:<>,.?[\]\s*&]*?\s+)(?:([a-zA-Z_]\w*)::)?([a-zA-Z_]\w*)\s*\([^;]*\)\s*(?:throws\s+[^{]+|const\s*)?\{/);
-      if (typedMethodMatch) {
-        const methodName = typedMethodMatch[2];
-        if (!CALLEE_RESERVED_WORDS.has(methodName) && methodName !== 'if' && methodName !== 'for' && methodName !== 'while' && methodName !== 'switch' && methodName !== 'catch') {
-          const endLine = findClosingBraceLine(lines, i);
-          const callees = extractCalleesFromLines(lines, i, endLine - 1, methodName);
-          symbols.push({
-            name: methodName,
-            kind: 'method',
-            file: relPath,
-            startLine: i + 1,
-            endLine,
-            implements: [],
-            callees,
-            signature: trimmed.replace(/\{$/, '').trim(),
-          });
-          continue;
+      if (trimmed.includes('{')) {
+        const strippedMods = trimmed.replace(/^(?:(?:public|private|protected|internal|static|final|abstract|synchronized|virtual|override|async|inline|constexpr|extern|readonly|get|set)\s+)+/, '');
+        const typedMethodMatch = strippedMods.match(/^([A-Za-z_][\w:<>,.?[\]*&]*(?:\s+[A-Za-z_*&][\w:<>,.?[\]*&]*){0,3})\s+(?:([A-Za-z_]\w*)::)?([A-Za-z_]\w*)\s*\([^;()]*\)\s*(?:throws\s+[^{;]+|const\s*)?\{/);
+        if (typedMethodMatch) {
+          const methodName = typedMethodMatch[3];
+          if (!CALLEE_RESERVED_WORDS.has(methodName) && methodName !== 'if' && methodName !== 'for' && methodName !== 'while' && methodName !== 'switch' && methodName !== 'catch') {
+            const endLine = findClosingBraceLine(lines, i);
+            const callees = extractCalleesFromLines(lines, i, endLine - 1, methodName);
+            symbols.push({
+              name: methodName,
+              kind: 'method',
+              file: relPath,
+              startLine: i + 1,
+              endLine,
+              implements: [],
+              callees,
+              signature: trimmed.replace(/\{$/, '').trim(),
+            });
+            continue;
+          }
         }
       }
     }
@@ -1315,14 +1471,8 @@ export async function bootstrapProjectContext({
     const fullDocPath = path.join(targetDir, docFile);
     if (!fs.existsSync(fullDocPath)) continue;
 
-    let content = '';
-    try {
-      content = fs.readFileSync(fullDocPath, 'utf8');
-    } catch {
-      continue;
-    }
-
-    if (!content.trim()) continue;
+    const content = readBoundedFile(fullDocPath);
+    if (!content || !content.trim()) continue;
 
     try {
       const resp = await fetchImpl(`${effectiveApiUrl}/v1/memories/import`, {
@@ -1605,6 +1755,7 @@ function getIdiomaticMissingTestPath(relPath) {
 
 function extractStackFrames(text) {
   if (typeof text !== 'string') return [];
+  const bounded = boundContent(String(text || ''));
   const frames = [];
   const seen = new Set();
 
@@ -1619,48 +1770,61 @@ function extractStackFrames(text) {
     }
   }
 
-  // 1. Python: File "app.py", line 10, in fn
-  const pyRe = /File\s+"([^"]+)",\s+line\s+(\d+)/g;
-  let m;
-  while ((m = pyRe.exec(text)) !== null) {
-    addFrame(m[1], m[2]);
-  }
-
-  // 2. Java / Kotlin / Scala: at pkg.Cls.fn(Cls.java:10)
-  const jvmRe = /\(([\w./\\-]+\.(?:java|kt|kts|scala)):(\d+)\)/g;
-  while ((m = jvmRe.exec(text)) !== null) {
-    addFrame(m[1], m[2]);
-  }
-
-  // 3. C#: in /path/File.cs:line 10
-  const csRe = /\bin\s+(.*?\.cs):line\s+(\d+)/gi;
-  while ((m = csRe.exec(text)) !== null) {
-    addFrame(m[1], m[2]);
-  }
-
-  // 4. PHP: File.php on line 10 OR File.php(10)
-  const phpRe = /([\w./\\-]+\.php)(?:\s+on\s+line\s+(\d+)|\((\d+)\))/gi;
-  while ((m = phpRe.exec(text)) !== null) {
-    addFrame(m[1], m[2] || m[3]);
-  }
-
-  // 5. Rust backtrace: at src/lib.rs:10:5 OR --> src/lib.rs:10:5
-  const rustRe = /(?:at\s+|-->\s+)([\w./\\-]+\.rs):(\d+)(?::(\d+))?/g;
-  while ((m = rustRe.exec(text)) !== null) {
-    addFrame(m[1], m[2]);
-  }
-
-  // 6. Ruby: file.rb:10:in
-  const rbRe = /([\w./\\-]+\.rb):(\d+):in\b/g;
-  while ((m = rbRe.exec(text)) !== null) {
-    addFrame(m[1], m[2]);
-  }
-
-  // 7. General V8 / Go / C / C++ / Swift: file.ext:line[:col]
   const extList = 'js|mjs|cjs|jsx|ts|mts|cts|tsx|py|pyi|rs|go|java|kt|kts|scala|cs|c|h|cpp|cc|cxx|hpp|hh|hxx|swift|dart|php|rb|ex|exs|lua|sh|sql';
-  const genRe = new RegExp(`([\\w./\\\\-]+\\.(?:${extList})):(\\d+)(?::(\\d+))?`, 'gi');
-  while ((m = genRe.exec(text)) !== null) {
-    addFrame(m[1], m[2]);
+  const genRe = new RegExp(`(?<![\\w./\\\\-])([\\w./\\\\-]+\\.(?:${extList})):(\\d+)(?::\\d+)?`, 'i');
+
+  const rawLines = bounded.split(/\r?\n/);
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i].slice(0, 2000);
+    if (!line) continue;
+
+    // 1. Python: File "app.py", line 10
+    const pyMatch = line.match(/File\s+"([^"]+)",\s+line\s+(\d+)/);
+    if (pyMatch) {
+      addFrame(pyMatch[1], pyMatch[2]);
+      continue;
+    }
+
+    // 2. Java / Kotlin / Scala: (Cls.java:10)
+    const jvmMatch = line.match(/\(([\w./\\-]+\.(?:java|kt|kts|scala)):(\d+)\)/);
+    if (jvmMatch) {
+      addFrame(jvmMatch[1], jvmMatch[2]);
+      continue;
+    }
+
+    // 3. C#: in /path/File.cs:line 10
+    const csMatch = line.match(/\bin\s+([^\r\n:]+?\.cs):line\s+(\d+)/i);
+    if (csMatch) {
+      addFrame(csMatch[1], csMatch[2]);
+      continue;
+    }
+
+    // 4. PHP: File.php on line 10 OR File.php(10)
+    const phpMatch = line.match(/(?<![\w./\\-])([\w./\\-]+\.php)(?:\s+on\s+line\s+(\d+)|\((\d+)\))/i);
+    if (phpMatch) {
+      addFrame(phpMatch[1], phpMatch[2] || phpMatch[3]);
+      continue;
+    }
+
+    // 5. Rust: at src/lib.rs:10:5 OR --> src/lib.rs:10:5
+    const rustMatch = line.match(/(?:at\s+|-->\s+)([\w./\\-]+\.rs):(\d+)/);
+    if (rustMatch) {
+      addFrame(rustMatch[1], rustMatch[2]);
+      continue;
+    }
+
+    // 6. Ruby: file.rb:10:in
+    const rbMatch = line.match(/(?<![\w./\\-])([\w./\\-]+\.rb):(\d+):in\b/);
+    if (rbMatch) {
+      addFrame(rbMatch[1], rbMatch[2]);
+      continue;
+    }
+
+    // 7. General V8 / Go / C / C++ / Swift: file.ext:line
+    const genMatch = line.match(genRe);
+    if (genMatch) {
+      addFrame(genMatch[1], genMatch[2]);
+    }
   }
 
   return frames;
@@ -2505,7 +2669,6 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
       const oldName = (args.symbol || args.old_name || args.from || '').trim();
       const newName = (args.new_name || args.to || '').trim();
       const limit = Number(args.limit) > 0 ? Number(args.limit) : 200;
-      const dryRun = args.dry_run !== false;
       const worklist = [];
 
       const isValidOld = oldName && IDENTIFIER_REGEX.test(oldName);
@@ -2516,15 +2679,9 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
 
         for (const relPath of index.files) {
           const full = path.join(targetDir, relPath);
-          let content = '';
-          try {
-            content = fs.readFileSync(full, 'utf8');
-          } catch {
-            continue;
-          }
+          const content = readBoundedFile(full);
+          if (!content) continue;
           const lines = content.split(/\r?\n/);
-          let fileModified = false;
-          const newLines = [];
 
           for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
@@ -2537,17 +2694,7 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
                 replacement,
                 snippet: line.trim(),
               });
-              newLines.push(replacement);
-              fileModified = true;
-            } else {
-              newLines.push(line);
             }
-          }
-
-          if (!dryRun && fileModified) {
-            try {
-              fs.writeFileSync(full, newLines.join('\n'), 'utf8');
-            } catch {}
           }
         }
       }
@@ -2558,7 +2705,7 @@ export function runLocalCodeIntelFallback(toolName, args = {}, projectDir = proc
         symbol: oldName,
         old_name: oldName,
         new_name: newName,
-        dry_run: dryRun,
+        dry_run: true,
         worklist: limitedWorklist,
         total_occurrences: worklist.length,
         results: limitedWorklist,

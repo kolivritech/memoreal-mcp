@@ -164,7 +164,9 @@ Today: 2026-11-29
   - **`WS-6` (`src/server.mjs`, `test/memoria-mcp.test.mjs` — `11/11` passing)**: Updated CLI `--help` default URL to `https://memoreal.kolivri.com`.
 - **Wave 1 (`WS-7` — `test/e2e-npx-32-tools.e2e.test.mjs` — `4/4` passing)**:
   - Verified end-to-end polyglot MCP stdio flow across TypeScript, CommonJS, Java, C#, Go, Python, Rust, and Ruby plus `npm pack --dry-run --json` tarball verification.
+- **Critic Pass 2 (`WS-1` follow-up — `40/40` passing)**:
+  - Eliminated ReDoS in `extractStackFrames` (line-by-line bounded scan + `(?<![\w./\\-])` lookbehind, `2.22ms` on 50KB input) and `parseFileSymbols` (single-pass modifier strip + `trimmed.includes('{')` precheck), removed `fs.writeFileSync` from read-only `rename`, switched `readBoundedFile` + `collectSourceFiles` to fd-bounded `fs.openSync`/`fs.readSync` + `fs.lstatSync` symlink rejection, wired Lua/Shell/SQL + Ruby `include` extraction + PHP `$var` test, and added zero-directory `**/` globstar support in `wildcardMatch`.
 - **Full Workspace Verification (`npm test`)**:
-  - `181/181` tests passing across `39` suites (`0` failures).
+  - `182/182` tests passing across `39` suites (`0` failures).
 - **Summary of Deviations**:
   - Zero deviations from the specification.

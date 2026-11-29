@@ -785,6 +785,8 @@ suspend fun syncUser() {
       fs.writeFileSync(
         path.join(appDir, 'invoice.rb'),
         `class Invoice < Record
+  include Enumerable
+
   def calculate_total(items)
     apply_discount(items)
   end
@@ -866,7 +868,37 @@ func (s *WebServer) Listen() {
 `
       );
 
-      // 10. JS/TS (CommonJS exports, Class methods, #private methods, interfaces)
+      // 10. Lua
+      fs.writeFileSync(
+        path.join(srcDir, 'calc.lua'),
+        `local function add(a, b)
+  return a + b
+end
+
+function calculate(x)
+  return add(x, 1)
+end
+`
+      );
+
+      // 11. Shell
+      fs.writeFileSync(
+        path.join(srcDir, 'deploy.sh'),
+        `#!/usr/bin/env bash
+deploy_app() {
+  echo "deploying"
+}
+`
+      );
+
+      // 12. SQL
+      fs.writeFileSync(
+        path.join(srcDir, 'schema.sql'),
+        `CREATE FUNCTION calculate_tax(amount NUMERIC) RETURNS NUMERIC;
+`
+      );
+
+      // 13. JS/TS (CommonJS exports, Class methods, #private methods, interfaces)
       fs.writeFileSync(
         path.join(srcDir, 'modern.js'),
         `module.exports = function cjsMain() {
@@ -927,6 +959,7 @@ export class ModernWidget implements WidgetInterface {
       assert.ok(names.includes('valid?'));
       const invoiceClass = index.symbols.find(s => s.name === 'Invoice');
       assert.equal(invoiceClass.extends, 'Record');
+      assert.ok(invoiceClass.implements.includes('Enumerable'), 'Ruby class should extract included modules');
       const calcTotal = index.symbols.find(s => s.name === 'calculate_total');
       assert.ok(calcTotal.callees.includes('apply_discount'));
       const validFn = index.symbols.find(s => s.name === 'valid?');
@@ -956,6 +989,18 @@ export class ModernWidget implements WidgetInterface {
       assert.ok(names.includes('calculate'));
       const calcFn = index.symbols.find(s => s.name === 'calculate');
       assert.ok(calcFn.callees.includes('sum_values'));
+
+      // Lua checks
+      assert.ok(names.includes('add'));
+      assert.ok(names.includes('calculate'));
+
+      // Shell checks
+      assert.ok(names.includes('deploy_app'));
+
+      // SQL checks
+      assert.ok(names.includes('calculate_tax'));
+      const sqlFn = index.symbols.find(s => s.name === 'calculate_tax');
+      assert.equal(sqlFn.kind, 'function');
 
       // JS/TS checks
       assert.ok(names.includes('cjsMain'));
@@ -1019,7 +1064,7 @@ export class Processor implements SuperService {
       assert.ok(ctxMap.get('calls').includes('stepOne'));
     });
 
-    it('linear wildcardMatch and find_file run pathological pattern in < 50ms', () => {
+    it('linear wildcardMatch and find_file run pathological pattern in < 50ms and support zero-directory globstars', () => {
       const pathologicalPattern = '*a*a*a*a*a*a*a*a*a*a*z';
       const text = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 
@@ -1030,17 +1075,33 @@ export class Processor implements SuperService {
       assert.equal(matched, false);
       assert.ok(elapsed < 50, `Linear wildcard match must finish in < 50ms (took ${elapsed}ms)`);
 
+      // Test zero-directory globstar in wildcardMatch
+      assert.ok(wildcardMatch('src/AuthService.ts', 'src/**/*.ts'));
+      assert.ok(wildcardMatch('cmd/main.go', 'cmd/**/*.go'));
+      assert.ok(wildcardMatch('Main.java', '**/*.java'));
+
       // Test with find_file
       const srcDir = path.join(tmpDir, 'src');
+      const cmdDir = path.join(tmpDir, 'cmd');
       fs.mkdirSync(srcDir, { recursive: true });
+      fs.mkdirSync(cmdDir, { recursive: true });
       fs.writeFileSync(path.join(srcDir, 'UserService.java'), 'class UserService {}');
+      fs.writeFileSync(path.join(srcDir, 'Main.java'), 'public class Main {}');
+      fs.writeFileSync(path.join(srcDir, 'AuthService.ts'), 'export class AuthService {}');
       fs.writeFileSync(path.join(srcDir, 'handler_test.go'), 'package main');
+      fs.writeFileSync(path.join(cmdDir, 'main.go'), 'package main');
 
       const resJava = runLocalCodeIntelFallback('find_file', { query: '*Service.java' }, tmpDir);
       assert.ok(resJava.files.includes('src/UserService.java'));
 
       const resGo = runLocalCodeIntelFallback('find_file', { query: '*_test.go' }, tmpDir);
       assert.ok(resGo.files.includes('src/handler_test.go'));
+
+      const resTsGlob = runLocalCodeIntelFallback('find_file', { query: 'src/**/*.ts' }, tmpDir);
+      assert.ok(resTsGlob.files.includes('src/AuthService.ts'));
+
+      const resMainGlob = runLocalCodeIntelFallback('find_file', { query: '**/*.java' }, tmpDir);
+      assert.ok(resMainGlob.files.includes('src/Main.java'));
     });
 
     it('test_gaps recognizes polyglot test conventions, Rust inline tests, and symbol calls from test files', () => {
@@ -1184,6 +1245,16 @@ result = calculate_donnée()
 `
       );
 
+      fs.writeFileSync(
+        path.join(srcDir, 'token.php'),
+        `<?php
+$userToken = 'secret';
+function getToken() {
+  return $userToken;
+}
+`
+      );
+
       // 1. Rename JS #privateField
       const r1 = runLocalCodeIntelFallback('rename', { from: '#secretToken', to: '#authToken', dry_run: true }, tmpDir);
       assert.ok(r1.worklist.length >= 2);
@@ -1199,7 +1270,12 @@ result = calculate_donnée()
       assert.ok(r3.worklist.length >= 2);
       assert.ok(r3.worklist.every(w => w.replacement.includes('compute_donnée')));
 
-      // 4. Safely reject invalid identifiers (spaces, hyphens, empty)
+      // 4. Rename PHP $var
+      const rPhp = runLocalCodeIntelFallback('rename', { from: '$userToken', to: '$sessionToken', dry_run: true }, tmpDir);
+      assert.ok(rPhp.worklist.length >= 2);
+      assert.ok(rPhp.worklist.every(w => w.replacement.includes('$sessionToken')));
+
+      // 5. Safely reject invalid identifiers (spaces, hyphens, empty)
       const rInvalid1 = runLocalCodeIntelFallback('rename', { from: 'bad identifier', to: 'goodIdentifier', dry_run: true }, tmpDir);
       assert.equal(rInvalid1.worklist.length, 0);
 
@@ -1209,12 +1285,40 @@ result = calculate_donnée()
       const rInvalid3 = runLocalCodeIntelFallback('rename', { from: '', to: 'something', dry_run: true }, tmpDir);
       assert.equal(rInvalid3.worklist.length, 0);
 
-      // 5. In-place modification when dry_run: false
-      const rMutate = runLocalCodeIntelFallback('rename', { from: 'calculate_donnée', to: 'compute_donnée', dry_run: false }, tmpDir);
-      assert.ok(rMutate.worklist.length >= 2);
-      const mutatedContent = fs.readFileSync(path.join(srcDir, 'data.py'), 'utf8');
-      assert.ok(mutatedContent.includes('compute_donnée'));
-      assert.ok(!mutatedContent.includes('calculate_donnée'));
+      // 6. Read-only hint enforcement: rename NEVER writes to disk even when dry_run: false is passed
+      const rNoMutate = runLocalCodeIntelFallback('rename', { from: 'calculate_donnée', to: 'compute_donnée', dry_run: false }, tmpDir);
+      assert.ok(rNoMutate.worklist.length >= 2);
+      assert.equal(rNoMutate.dry_run, true);
+      const fileContent = fs.readFileSync(path.join(srcDir, 'data.py'), 'utf8');
+      assert.ok(fileContent.includes('calculate_donnée'), 'File content on disk must remain unchanged even when dry_run: false');
+      assert.ok(!fileContent.includes('compute_donnée'));
+    });
+
+    it('guarantees ReDoS immunity across stack frame parsing and method signature extraction (< 50ms each)', () => {
+      // 1. root_cause with 50KB repeated input
+      const t0 = performance.now();
+      const rc = runLocalCodeIntelFallback('root_cause', { error: 'a'.repeat(50_000) }, tmpDir);
+      const e0 = performance.now() - t0;
+      assert.ok(e0 < 50, `root_cause on large input must finish in < 50ms (took ${e0}ms)`);
+      assert.ok(Array.isArray(rc.causes));
+
+      // 2. explain_error with 8,000 repeated C# in tokens
+      const t1 = performance.now();
+      const ee = runLocalCodeIntelFallback('explain_error', { error: 'in word '.repeat(8_000) + 'file.cs' }, tmpDir);
+      const e1 = performance.now() - t1;
+      assert.ok(e1 < 50, `explain_error on repetitive input must finish in < 50ms (took ${e1}ms)`);
+      assert.ok(typeof ee.explanation === 'string');
+
+      // 3. scanProjectCodeIndex on pathological Java file with repeated modifiers
+      const srcDir = path.join(tmpDir, 'src');
+      fs.mkdirSync(srcDir, { recursive: true });
+      fs.writeFileSync(path.join(srcDir, 'Pathological.java'), 'public '.repeat(200) + ' '.repeat(500) + 'b(x); // {\n');
+
+      const t2 = performance.now();
+      const index = scanProjectCodeIndex(tmpDir, { maxFiles: 10 });
+      const e2 = performance.now() - t2;
+      assert.ok(e2 < 50, `scanProjectCodeIndex on pathological modifier input must finish in < 50ms (took ${e2}ms)`);
+      assert.ok(Array.isArray(index.symbols));
     });
   });
 });
