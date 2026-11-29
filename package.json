@@ -9,6 +9,27 @@
     "memoria-mcp": "src/server.mjs"
   },
   "main": "./src/server.mjs",
+  "files": [
+    "src/",
+    "bin/",
+    "hooks/",
+    "opencode/",
+    "rules/",
+    "skills/",
+    "agents/",
+    "assets/",
+    ".cursor-plugin/",
+    ".mcp.json",
+    "CLAUDE.md",
+    "README.md",
+    "LICENSE",
+    "install.sh",
+    "manifest.json",
+    "mcp.json",
+    "server.json",
+    "glama.json",
+    "smithery.yaml"
+  ],
   "scripts": {
     "start": "node ./src/server.mjs",
     "test": "node --test ./test/*.test.mjs"

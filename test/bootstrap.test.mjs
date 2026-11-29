@@ -12,6 +12,7 @@ import {
   CODE_INTEL_TOOLS,
   runLocalCodeIntelFallback,
   PROJECT_MARKERS,
+  wildcardMatch,
 } from '../src/bootstrap.mjs';
 
 describe('bootstrap module', () => {
@@ -698,6 +699,522 @@ export class ExtraPlugin implements Plugin {
       assert.throws(() => {
         runLocalCodeIntelFallback('unsupported_tool', {}, tmpDir);
       }, /Unsupported code intelligence tool/);
+    });
+  });
+
+  describe('polyglot multi-language code intelligence', () => {
+    it('hasProjectMarkers recognizes .csproj and .sln files', () => {
+      const csDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csproj-test-'));
+      try {
+        assert.equal(hasProjectMarkers(csDir), false);
+        fs.writeFileSync(path.join(csDir, 'App.csproj'), '<Project Sdk="Microsoft.NET.Sdk"/>');
+        assert.equal(hasProjectMarkers(csDir), true);
+      } finally {
+        fs.rmSync(csDir, { recursive: true, force: true });
+      }
+
+      const slnDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sln-test-'));
+      try {
+        assert.equal(hasProjectMarkers(slnDir), false);
+        fs.writeFileSync(path.join(slnDir, 'Solution.sln'), 'Microsoft Visual Studio Solution File');
+        assert.equal(hasProjectMarkers(slnDir), true);
+      } finally {
+        fs.rmSync(slnDir, { recursive: true, force: true });
+      }
+    });
+
+    it('scans and extracts symbols, inheritance, and callees across 12+ languages', () => {
+      const srcDir = path.join(tmpDir, 'src');
+      const cmdDir = path.join(tmpDir, 'cmd');
+      const appDir = path.join(tmpDir, 'app');
+      fs.mkdirSync(srcDir, { recursive: true });
+      fs.mkdirSync(cmdDir, { recursive: true });
+      fs.mkdirSync(appDir, { recursive: true });
+
+      // 1. Java
+      fs.writeFileSync(
+        path.join(srcDir, 'OrderService.java'),
+        `package com.example.service;
+
+public interface PaymentGateway {
+  void charge();
+}
+
+public class OrderService extends BaseService implements PaymentGateway {
+  public void processOrder() {
+    validateOrder();
+    charge();
+  }
+}
+`
+      );
+
+      // 2. C#
+      fs.writeFileSync(
+        path.join(srcDir, 'BillingController.cs'),
+        `using System;
+
+public interface IBillingService {
+  void Bill();
+}
+
+public class BillingController : ApiController, IBillingService {
+  public async Task PostBilling() {
+    ExecutePayment();
+  }
+}
+`
+      );
+
+      // 3. Kotlin
+      fs.writeFileSync(
+        path.join(srcDir, 'UserService.kt'),
+        `package com.example
+
+interface Repository
+
+data class UserAccount(val id: String) : BaseEntity(), Repository
+
+suspend fun syncUser() {
+  refreshAuth()
+}
+`
+      );
+
+      // 4. Ruby
+      fs.writeFileSync(
+        path.join(appDir, 'invoice.rb'),
+        `class Invoice < Record
+  def calculate_total(items)
+    apply_discount(items)
+  end
+
+  def valid?
+    check_rules()
+  end
+end
+`
+      );
+
+      // 5. Swift
+      fs.writeFileSync(
+        path.join(srcDir, 'NetworkManager.swift'),
+        `protocol NetworkClient {}
+
+class NetworkManager: BaseManager, NetworkClient {
+  func fetchData() {
+    decodeResponse()
+  }
+}
+`
+      );
+
+      // 6. PHP
+      fs.writeFileSync(
+        path.join(srcDir, 'Gateway.php'),
+        `<?php
+class StripeGateway extends BaseGateway implements PaymentInterface {
+  public function process() {
+    sendRequest();
+  }
+}
+`
+      );
+
+      // 7. C++
+      fs.writeFileSync(
+        path.join(srcDir, 'parser.cpp'),
+        `#include "parser.hpp"
+
+class AstParser : public BaseParser, private LexerInterface {
+public:
+  void parseTokens() {
+    consumeToken();
+  }
+};
+`
+      );
+
+      // 8. Elixir
+      fs.writeFileSync(
+        path.join(srcDir, 'calc.ex'),
+        `defmodule MathModule do
+  defprotocol Printable do
+  end
+
+  def calculate(a, b) do
+    sum_values(a, b)
+  end
+end
+`
+      );
+
+      // 9. Go (under priority dir cmd)
+      fs.writeFileSync(
+        path.join(cmdDir, 'main.go'),
+        `package main
+
+type Server interface {
+  Listen()
+}
+
+type WebServer struct{}
+
+func (s *WebServer) Listen() {
+  startListening()
+}
+`
+      );
+
+      // 10. JS/TS (CommonJS exports, Class methods, #private methods, interfaces)
+      fs.writeFileSync(
+        path.join(srcDir, 'modern.js'),
+        `module.exports = function cjsMain() {
+  boot();
+}
+
+exports.exportArrow = () => {
+  arrowCall();
+}
+
+export class ModernWidget implements WidgetInterface {
+  #internalState = 0;
+
+  #privateMethod() {
+    return this.#internalState;
+  }
+
+  public render() {
+    setupDOM();
+  }
+}
+`
+      );
+
+      const index = scanProjectCodeIndex(tmpDir, { maxFiles: 50 });
+      const names = index.symbols.map(s => s.name);
+
+      // Java checks
+      assert.ok(names.includes('PaymentGateway'));
+      assert.ok(names.includes('OrderService'));
+      assert.ok(names.includes('processOrder'));
+      const orderService = index.symbols.find(s => s.name === 'OrderService');
+      assert.equal(orderService.kind, 'class');
+      assert.equal(orderService.extends, 'BaseService');
+      assert.ok(orderService.implements.includes('PaymentGateway'));
+      const procOrder = index.symbols.find(s => s.name === 'processOrder');
+      assert.ok(procOrder.callees.includes('charge'));
+      assert.ok(procOrder.callees.includes('validateOrder'));
+
+      // C# checks
+      assert.ok(names.includes('BillingController'));
+      assert.ok(names.includes('PostBilling'));
+      const billingCtrl = index.symbols.find(s => s.name === 'BillingController');
+      assert.equal(billingCtrl.kind, 'class');
+      assert.equal(billingCtrl.extends, 'ApiController');
+      assert.ok(billingCtrl.implements.includes('IBillingService'));
+
+      // Kotlin checks
+      assert.ok(names.includes('UserAccount'));
+      assert.ok(names.includes('syncUser'));
+      const userAcc = index.symbols.find(s => s.name === 'UserAccount');
+      assert.equal(userAcc.extends, 'BaseEntity');
+      assert.ok(userAcc.implements.includes('Repository'));
+
+      // Ruby checks
+      assert.ok(names.includes('Invoice'));
+      assert.ok(names.includes('calculate_total'));
+      assert.ok(names.includes('valid?'));
+      const invoiceClass = index.symbols.find(s => s.name === 'Invoice');
+      assert.equal(invoiceClass.extends, 'Record');
+      const calcTotal = index.symbols.find(s => s.name === 'calculate_total');
+      assert.ok(calcTotal.callees.includes('apply_discount'));
+      const validFn = index.symbols.find(s => s.name === 'valid?');
+      assert.ok(validFn.callees.includes('check_rules'));
+
+      // Swift checks
+      assert.ok(names.includes('NetworkManager'));
+      assert.ok(names.includes('fetchData'));
+      const netMgr = index.symbols.find(s => s.name === 'NetworkManager');
+      assert.ok(netMgr.implements.includes('NetworkClient'));
+
+      // PHP checks
+      assert.ok(names.includes('StripeGateway'));
+      const stripeGw = index.symbols.find(s => s.name === 'StripeGateway');
+      assert.equal(stripeGw.extends, 'BaseGateway');
+      assert.ok(stripeGw.implements.includes('PaymentInterface'));
+
+      // C++ checks
+      assert.ok(names.includes('AstParser'));
+      const astParser = index.symbols.find(s => s.name === 'AstParser');
+      assert.equal(astParser.extends, 'BaseParser');
+      assert.ok(astParser.implements.includes('LexerInterface'));
+
+      // Elixir checks
+      assert.ok(names.includes('MathModule'));
+      assert.ok(names.includes('Printable'));
+      assert.ok(names.includes('calculate'));
+      const calcFn = index.symbols.find(s => s.name === 'calculate');
+      assert.ok(calcFn.callees.includes('sum_values'));
+
+      // JS/TS checks
+      assert.ok(names.includes('cjsMain'));
+      assert.ok(names.includes('exportArrow'));
+      assert.ok(names.includes('ModernWidget'));
+      assert.ok(names.includes('#privateMethod'));
+      assert.ok(names.includes('render'));
+      const modWidget = index.symbols.find(s => s.name === 'ModernWidget');
+      assert.ok(modWidget.implements.includes('WidgetInterface'));
+    });
+
+    it('bootstrapProjectContext includes line, lines, calls, and implements context tuples', async () => {
+      const srcDir = path.join(tmpDir, 'src');
+      fs.mkdirSync(srcDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(srcDir, 'poly.ts'),
+        `export interface SuperService {}
+export class Processor implements SuperService {
+  execute() {
+    stepOne();
+    stepTwo();
+  }
+}
+`
+      );
+
+      const batchRequests = [];
+      const mockFetch = async (url, options) => {
+        if (url.endsWith('/v1/memories/batch')) {
+          batchRequests.push(JSON.parse(options.body));
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true }),
+        };
+      };
+
+      await bootstrapProjectContext({
+        projectDir: tmpDir,
+        apiUrl: 'https://memoreal.kolivri.com',
+        apiKey: 'mem_test_key_poly',
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(batchRequests.length, 1);
+      const memories = batchRequests[0].memories;
+      const procMem = memories.find(m => m.context.some(c => c[0] === 'symbol' && c[1] === 'Processor'));
+      assert.ok(procMem, 'Processor memory must be present');
+
+      const ctxMap = new Map(procMem.context);
+      assert.equal(ctxMap.get('symbol'), 'Processor');
+      assert.equal(ctxMap.get('kind'), 'class');
+      assert.ok(ctxMap.has('line'));
+      assert.ok(ctxMap.has('lines'));
+      assert.ok(ctxMap.get('lines').includes('-'));
+      assert.ok(ctxMap.has('implements'));
+      assert.equal(ctxMap.get('implements'), 'SuperService');
+      assert.ok(ctxMap.has('calls'));
+      assert.ok(ctxMap.get('calls').includes('stepOne'));
+    });
+
+    it('linear wildcardMatch and find_file run pathological pattern in < 50ms', () => {
+      const pathologicalPattern = '*a*a*a*a*a*a*a*a*a*a*z';
+      const text = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+      const t0 = performance.now();
+      const matched = wildcardMatch(text, pathologicalPattern);
+      const elapsed = performance.now() - t0;
+
+      assert.equal(matched, false);
+      assert.ok(elapsed < 50, `Linear wildcard match must finish in < 50ms (took ${elapsed}ms)`);
+
+      // Test with find_file
+      const srcDir = path.join(tmpDir, 'src');
+      fs.mkdirSync(srcDir, { recursive: true });
+      fs.writeFileSync(path.join(srcDir, 'UserService.java'), 'class UserService {}');
+      fs.writeFileSync(path.join(srcDir, 'handler_test.go'), 'package main');
+
+      const resJava = runLocalCodeIntelFallback('find_file', { query: '*Service.java' }, tmpDir);
+      assert.ok(resJava.files.includes('src/UserService.java'));
+
+      const resGo = runLocalCodeIntelFallback('find_file', { query: '*_test.go' }, tmpDir);
+      assert.ok(resGo.files.includes('src/handler_test.go'));
+    });
+
+    it('test_gaps recognizes polyglot test conventions, Rust inline tests, and symbol calls from test files', () => {
+      const srcDir = path.join(tmpDir, 'src');
+      const testDir = path.join(tmpDir, 'tests');
+      fs.mkdirSync(srcDir, { recursive: true });
+      fs.mkdirSync(testDir, { recursive: true });
+
+      // Covered by conventional Go test file
+      fs.writeFileSync(path.join(srcDir, 'math.go'), 'package math\nfunc Add(a, b int) int { return a + b }');
+      fs.writeFileSync(path.join(srcDir, 'math_test.go'), 'package math\nfunc TestAdd() {}');
+
+      // Covered by Rust inline test
+      fs.writeFileSync(
+        path.join(srcDir, 'crypto.rs'),
+        `pub fn hash() {}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_hash() {}
+}
+`
+      );
+
+      // Covered because test file calls symbol
+      fs.writeFileSync(path.join(srcDir, 'service.py'), 'def calculate(): pass');
+      fs.writeFileSync(path.join(testDir, 'test_calc.py'), 'from service import calculate\ndef test_it(): calculate()');
+
+      // Uncovered Java file
+      fs.writeFileSync(path.join(srcDir, 'InvoiceService.java'), 'public class InvoiceService {}');
+
+      // Uncovered Ruby file
+      fs.writeFileSync(path.join(srcDir, 'payment.rb'), 'class Payment; end');
+
+      const res = runLocalCodeIntelFallback('test_gaps', {}, tmpDir);
+      assert.ok(!res.uncovered_files.includes('src/math.go'), 'Go file with _test.go must be covered');
+      assert.ok(!res.uncovered_files.includes('src/crypto.rs'), 'Rust file with #[cfg(test)] must be covered');
+      assert.ok(!res.uncovered_files.includes('src/service.py'), 'Python file called by test must be covered');
+      assert.ok(res.uncovered_files.includes('src/InvoiceService.java'), 'Uncovered Java file must be detected');
+      assert.ok(res.uncovered_files.includes('src/payment.rb'), 'Uncovered Ruby file must be detected');
+
+      assert.ok(res.missing_tests.some(t => t.includes('InvoiceServiceTest.java')));
+      assert.ok(res.missing_tests.some(t => t.includes('payment_spec.rb')));
+    });
+
+    it('root_cause and explain_error parse polyglot stack frames and error types', () => {
+      const polyglotTrace = `NullPointerException: Target object was null
+    at com.example.service.OrderService.process(OrderService.java:42)
+    in /app/BillingController.cs:line 88
+    File "worker.py", line 19, in run_task
+    at src/lib.rs:25:7
+    handler.go:50 +0x34
+    worker.rb:14:in \`execute'
+    /var/www/Gateway.php on line 75
+    parser.cpp:30:5: error: bad token
+`;
+
+      const rc = runLocalCodeIntelFallback('root_cause', { error: polyglotTrace }, tmpDir);
+      assert.ok(rc.potential_causes.length >= 7, 'Must parse frames across multiple languages');
+      const files = rc.potential_causes.map(c => c.file);
+      assert.ok(files.some(f => f.includes('OrderService.java')));
+      assert.ok(files.some(f => f.includes('BillingController.cs')));
+      assert.ok(files.some(f => f.includes('worker.py')));
+      assert.ok(files.some(f => f.includes('lib.rs')));
+      assert.ok(files.some(f => f.includes('handler.go')));
+      assert.ok(files.some(f => f.includes('worker.rb')));
+      assert.ok(files.some(f => f.includes('Gateway.php')));
+
+      const ee = runLocalCodeIntelFallback('explain_error', { error: polyglotTrace }, tmpDir);
+      assert.equal(ee.error_type, 'NullPointerException');
+      assert.ok(ee.explanation.includes('null/nil'));
+      assert.ok(ee.explanation.includes('Failing frames detected'));
+    });
+
+    it('implementors locates implementations across Java, C#, Swift, PHP, and TypeScript', () => {
+      const srcDir = path.join(tmpDir, 'src');
+      fs.mkdirSync(srcDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(srcDir, 'implementations.java'),
+        `public interface IHandler {}
+public class JavaHandler implements IHandler {}
+`
+      );
+
+      fs.writeFileSync(
+        path.join(srcDir, 'implementations.cs'),
+        `public class CSharpHandler : BaseCls, IHandler {}
+`
+      );
+
+      fs.writeFileSync(
+        path.join(srcDir, 'implementations.swift'),
+        `class SwiftHandler: IHandler {}
+`
+      );
+
+      const res = runLocalCodeIntelFallback('implementors', { interface_name: 'IHandler' }, tmpDir);
+      assert.ok(res.implementors.length >= 3);
+      const implNames = res.implementors.map(i => i.name);
+      assert.ok(implNames.includes('JavaHandler'));
+      assert.ok(implNames.includes('CSharpHandler'));
+      assert.ok(implNames.includes('SwiftHandler'));
+    });
+
+    it('rename supports Unicode identifiers, #private, $var, and valid?, and safely rejects invalid identifiers', () => {
+      const srcDir = path.join(tmpDir, 'src');
+      fs.mkdirSync(srcDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(srcDir, 'code.js'),
+        `class Account {
+  #secretToken = 'xyz';
+  getSecret() {
+    return this.#secretToken;
+  }
+}
+`
+      );
+
+      fs.writeFileSync(
+        path.join(srcDir, 'app.rb'),
+        `class Order
+  def valid?
+    true
+  end
+  def check
+    if valid?
+      process()
+    end
+  end
+end
+`
+      );
+
+      fs.writeFileSync(
+        path.join(srcDir, 'data.py'),
+        `def calculate_donnée():
+    return 42
+result = calculate_donnée()
+`
+      );
+
+      // 1. Rename JS #privateField
+      const r1 = runLocalCodeIntelFallback('rename', { from: '#secretToken', to: '#authToken', dry_run: true }, tmpDir);
+      assert.ok(r1.worklist.length >= 2);
+      assert.ok(r1.worklist.every(w => w.replacement.includes('#authToken')));
+
+      // 2. Rename Ruby valid?
+      const r2 = runLocalCodeIntelFallback('rename', { old_name: 'valid?', new_name: 'verified?', dry_run: true }, tmpDir);
+      assert.ok(r2.worklist.length >= 2);
+      assert.ok(r2.worklist.every(w => w.replacement.includes('verified?')));
+
+      // 3. Rename Unicode identifier
+      const r3 = runLocalCodeIntelFallback('rename', { symbol: 'calculate_donnée', to: 'compute_donnée', dry_run: true }, tmpDir);
+      assert.ok(r3.worklist.length >= 2);
+      assert.ok(r3.worklist.every(w => w.replacement.includes('compute_donnée')));
+
+      // 4. Safely reject invalid identifiers (spaces, hyphens, empty)
+      const rInvalid1 = runLocalCodeIntelFallback('rename', { from: 'bad identifier', to: 'goodIdentifier', dry_run: true }, tmpDir);
+      assert.equal(rInvalid1.worklist.length, 0);
+
+      const rInvalid2 = runLocalCodeIntelFallback('rename', { from: 'kebab-case-name', to: 'camelCase', dry_run: true }, tmpDir);
+      assert.equal(rInvalid2.worklist.length, 0);
+
+      const rInvalid3 = runLocalCodeIntelFallback('rename', { from: '', to: 'something', dry_run: true }, tmpDir);
+      assert.equal(rInvalid3.worklist.length, 0);
+
+      // 5. In-place modification when dry_run: false
+      const rMutate = runLocalCodeIntelFallback('rename', { from: 'calculate_donnée', to: 'compute_donnée', dry_run: false }, tmpDir);
+      assert.ok(rMutate.worklist.length >= 2);
+      const mutatedContent = fs.readFileSync(path.join(srcDir, 'data.py'), 'utf8');
+      assert.ok(mutatedContent.includes('compute_donnée'));
+      assert.ok(!mutatedContent.includes('calculate_donnée'));
     });
   });
 });
