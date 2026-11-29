@@ -19,6 +19,12 @@ import {
   runCliSetupWizard,
   sanitizeClientName,
 } from './wizard.mjs';
+import {
+  bootstrapProjectContext,
+  CODE_INTEL_TOOLS,
+  hasProjectMarkers,
+  runLocalCodeIntelFallback,
+} from './bootstrap.mjs';
 
 const PACKAGE_VERSION = (() => {
   try {
@@ -29,7 +35,7 @@ const PACKAGE_VERSION = (() => {
   } catch {
     // Fallback below if package.json cannot be read
   }
-  return '1.0.1';
+  return '1.1.0';
 })();
 
 export function createMemorealMcpService(options = {}) {
@@ -155,6 +161,24 @@ export function createMemorealMcpService(options = {}) {
       return await wizard.handleConnectAccount(args);
     }
 
+    if (name === 'bootstrap_project') {
+      const apiKey = requireApiKey(args.apiKey);
+      const res = await bootstrapProjectContext({
+        projectDir: args.project_dir || args.path || options.projectDir || process.cwd(),
+        apiUrl: getApiUrl(),
+        apiKey,
+        namespace: args.namespace !== undefined ? args.namespace : (defaultNamespace !== 'default' ? defaultNamespace : undefined),
+        fetchImpl,
+        writeIdeRules: Boolean(args.write_ide_rules),
+      });
+      return {
+        bootstrapped: Boolean(res?.success),
+        imported_files: res?.docsImported || [],
+        symbols_indexed: res?.symbolsIndexed || 0,
+        ...res,
+      };
+    }
+
     const normalizedArgs = { ...args };
     if (name === 'explain_code') {
       const targetStr = typeof args.target === 'string' ? args.target.trim() : '';
@@ -172,24 +196,123 @@ export function createMemorealMcpService(options = {}) {
       ...(normalizedArgs.namespace === undefined && name !== 'health' ? { namespace: defaultNamespace } : {}),
     };
 
-    const result = await forwardCloudRpc(
-      'tools/call',
-      {
-        name,
-        arguments: enrichedArgs,
-      },
-      args.apiKey
-    );
+    let result;
+    if (CODE_INTEL_TOOLS.includes(name)) {
+      const localProjectDir =
+        args.project_dir || args.path || options.projectDir || process.cwd();
+      const localRepoExists = hasProjectMarkers(localProjectDir) || fs.existsSync(localProjectDir);
 
+      try {
+        result = await forwardCloudRpc(
+          'tools/call',
+          {
+            name,
+            arguments: enrichedArgs,
+          },
+          args.apiKey
+        );
+      } catch (err) {
+        const msg = String(err?.message || err);
+        const isAuthError =
+          msg.includes('Missing Memoreal API key') ||
+          msg.includes('(401)') ||
+          msg.includes('401') ||
+          msg.includes('403');
+        if (isAuthError || !localRepoExists) {
+          throw err;
+        }
+        result = { total_candidates: 0 };
+      }
+    } else {
+      result = await forwardCloudRpc(
+        'tools/call',
+        {
+          name,
+          arguments: enrichedArgs,
+        },
+        args.apiKey
+      );
+    }
+
+    let data = result;
     const textBlock = result?.content?.[0]?.text;
     if (textBlock) {
       try {
-        return JSON.parse(textBlock);
+        data = JSON.parse(textBlock);
       } catch {
-        return { raw: textBlock };
+        data = { raw: textBlock };
       }
     }
-    return result;
+
+    if (CODE_INTEL_TOOLS.includes(name)) {
+      const localProjectDir =
+        args.project_dir || args.path || options.projectDir || process.cwd();
+
+      const hasZeroCandidates =
+        data?.total_candidates === 0 ||
+        data?.total_matches === 0 ||
+        data?.count === 0 ||
+        data?.gap_count === 0 ||
+        data?.total_nodes === 0 ||
+        (Array.isArray(data?.results) && data.results.length === 0) ||
+        (Array.isArray(data?.matches) && data.matches.length === 0) ||
+        (Array.isArray(data?.files) && data.files.length === 0) ||
+        (Array.isArray(data?.references) && data.references.length === 0) ||
+        (Array.isArray(data?.affected) && data.affected.length === 0) ||
+        (Array.isArray(data?.candidates) && data.candidates.length === 0) ||
+        (Array.isArray(data?.implementors) && data.implementors.length === 0) ||
+        (Array.isArray(data?.gaps) && data.gaps.length === 0) ||
+        (Array.isArray(data?.risks) && data.risks.length === 0) ||
+        (Array.isArray(data?.effects) && data.effects.length === 0) ||
+        (Array.isArray(data?.causes) && data.causes.length === 0) ||
+        (Array.isArray(data?.chain) && data.chain.length === 0) ||
+        (Array.isArray(data?.worklist) && data.worklist.length === 0);
+
+      const isUnindexedLocalRepo = hasProjectMarkers(localProjectDir) || fs.existsSync(localProjectDir);
+
+      if (Boolean(args.project_dir || args.path) || (hasZeroCandidates && isUnindexedLocalRepo)) {
+        const fallback = runLocalCodeIntelFallback(name, enrichedArgs, localProjectDir);
+        const enriched = (data && typeof data === 'object') ? { ...data, ...fallback } : fallback;
+        if ((!Array.isArray(enriched.files) || enriched.files.length === 0) && (Array.isArray(fallback?.files) || Array.isArray(fallback?.matches))) {
+          enriched.files = (Array.isArray(fallback?.files) && fallback.files.length > 0) ? fallback.files : fallback.matches;
+        }
+        if ((!Array.isArray(enriched.references) || enriched.references.length === 0) && Array.isArray(fallback?.references)) {
+          enriched.references = fallback.references;
+        }
+        if ((!Array.isArray(enriched.affected) || enriched.affected.length === 0) && (Array.isArray(fallback?.affected) || Array.isArray(fallback?.direct_callers))) {
+          enriched.affected = (Array.isArray(fallback?.affected) && fallback.affected.length > 0) ? fallback.affected : fallback.direct_callers;
+        }
+        if ((!Array.isArray(enriched.candidates) || enriched.candidates.length === 0) && (Array.isArray(fallback?.candidates) || Array.isArray(fallback?.unused_symbols))) {
+          enriched.candidates = (Array.isArray(fallback?.candidates) && fallback.candidates.length > 0) ? fallback.candidates : fallback.unused_symbols;
+        }
+        if ((!Array.isArray(enriched.gaps) || enriched.gaps.length === 0) && (Array.isArray(fallback?.gaps) || Array.isArray(fallback?.uncovered_files))) {
+          enriched.gaps = (Array.isArray(fallback?.gaps) && fallback.gaps.length > 0)
+            ? fallback.gaps
+            : fallback.uncovered_files.map((f) => ({ file: f }));
+        }
+        if ((!Array.isArray(enriched.effects) || enriched.effects.length === 0) && (Array.isArray(fallback?.effects) || Array.isArray(fallback?.downstream_symbols))) {
+          enriched.effects = (Array.isArray(fallback?.effects) && fallback.effects.length > 0) ? fallback.effects : fallback.downstream_symbols;
+        }
+        if ((!Array.isArray(enriched.causes) || enriched.causes.length === 0) && (Array.isArray(fallback?.causes) || Array.isArray(fallback?.potential_causes))) {
+          enriched.causes = (Array.isArray(fallback?.causes) && fallback.causes.length > 0) ? fallback.causes : fallback.potential_causes;
+        }
+        if ((!Array.isArray(enriched.chain) || enriched.chain.length === 0) && (Array.isArray(fallback?.chain) || Array.isArray(fallback?.history))) {
+          enriched.chain = (Array.isArray(fallback?.chain) && fallback.chain.length > 0) ? fallback.chain : fallback.history;
+        }
+        if ((!Array.isArray(enriched.worklist) || enriched.worklist.length === 0) && Array.isArray(fallback?.worklist)) {
+          enriched.worklist = fallback.worklist;
+        }
+        if ((!Array.isArray(enriched.risks) || enriched.risks.length === 0) && Array.isArray(fallback?.risks)) {
+          enriched.risks = fallback.risks;
+        }
+        if (!enriched.explanation && fallback?.summary) {
+          enriched.explanation = fallback.summary;
+        }
+        return enriched;
+      }
+    }
+
+    return data;
   }
 
   async function readResource(uri) {
@@ -548,6 +671,34 @@ const isDirectExecution = (() => {
 
 if (isDirectExecution) {
   const subCmd = (process.argv[2] || '').trim().toLowerCase();
+  if (subCmd === '--help' || subCmd === '-h' || subCmd === 'help') {
+    console.log(`Memoreal Cloud MCP Server & Setup CLI (v${PACKAGE_VERSION})
+
+Usage:
+  memoreal-mcp [command] [options]
+  node ./src/server.mjs [command] [options]
+
+Commands:
+  setup, init, login    Run interactive or headless CLI onboarding wizard
+  (no command)          Start stdio Model Context Protocol (MCP) server
+
+Options:
+  --browser             Open browser for 1-click OAuth device authorization
+  --no-browser          Display URL and device code without opening browser
+  --no-bootstrap        Skip automatic repo cold-start memory indexing
+  --key <api-key>       Authenticate with an existing Memoreal API key
+  --tool <slug>         Configure specific IDE (cursor, opencode, claude-code, codex, vscode, windsurf)
+  --api-url <url>       Custom Memoreal Cloud API URL (defaults to https://memoria.kolivri.com)
+  --version, -v         Show version number
+  --help, -h            Show this help message`);
+    process.exit(0);
+  }
+
+  if (subCmd === '--version' || subCmd === '-v') {
+    console.log(PACKAGE_VERSION);
+    process.exit(0);
+  }
+
   if (subCmd === 'setup' || subCmd === 'login' || subCmd === 'init') {
     runCliSetupWizard({ argv: process.argv.slice(2) })
       .then((res) => {

@@ -36,7 +36,7 @@ export const AGENT_WINGS = Object.freeze([
 ]);
 
 export const MCP_SERVER_INSTRUCTIONS =
-  'Memoreal Cloud provides deterministic long-term memory and code intelligence across sessions. If unauthenticated or MEMOREAL_API_KEY is missing, run the 3-Click Interactive In-Chat Wizard via AskUserQuestion (in Claude Code) or question (in OpenCode & Cursor) and never ask users to paste raw API keys into chat: Step 1 ("Connect in 1 Click via Google / Browser (Recommended)" vs "Skip for this session"), Step 2 (call connect_account with action: "start", present the verification link /connect?code=XXXX-YYYY, and offer the "I clicked Authorize — Verify" card calling connect_account with action: "status"), and Step 3 ("Yes — Index repo now (Recommended)" vs "Later"). At session start, call build_context with the workspace namespace and a task query (plus health in parallel). Before re-reading files or assuming missing context, call recall_memories, search_code, or explain_code. Persist durable architectural decisions, root causes, and user rules via encode_memory or batch_encode, rate recalled items with feedback, and run consolidate periodically to merge duplicates.';
+  'Memoreal Cloud provides deterministic long-term memory and code intelligence across sessions. If unauthenticated or MEMOREAL_API_KEY is missing, run the 3-Click Interactive In-Chat Wizard via AskUserQuestion (in Claude Code) or question (in OpenCode & Cursor) and never ask users to paste raw API keys into chat: Step 1 ("Connect in 1 Click via Google / Browser (Recommended)" vs "Skip for this session"), Step 2 (call connect_account with action: "start", present the verification link /connect?code=XXXX-YYYY, and offer the "I clicked Authorize — Verify" card calling connect_account with action: "status"), and Step 3 ("Yes — Index repo now (Recommended)" vs "Later", calling bootstrap_project for Turn-1 cold-start repo indexing). At session start, call build_context with the workspace namespace and a task query (plus health in parallel). Before re-reading files or assuming missing context, call recall_memories, search_code, or explain_code, or use deterministic code-intelligence tools (find_file, find_references, impact, call_tree, navigate, get_hierarchy). Call bootstrap_project to index documentation and code symbols on initial repository setup. Persist durable architectural decisions, root causes, and user rules via encode_memory or batch_encode, rate recalled items with feedback, and run consolidate periodically to merge duplicates.';
 
 export const MCP_TOOLS = Object.freeze([
   {
@@ -523,6 +523,434 @@ export const MCP_TOOLS = Object.freeze([
         },
       },
       required: ['status', 'message'],
+    },
+  },
+  {
+    name: 'find_file',
+    title: 'Find Files',
+    description:
+      'Find files or directories whose path matches a name, substring, or glob pattern, ordered shallowest first (read-only, idempotent). Use when locating a file or directory path in the repository; use search_code instead to search for symbol definitions, or find_references for identifier call sites.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'File path substring, name, or pattern to match.' },
+        limit: { type: 'integer', default: 20, description: 'Maximum number of matching file paths to return (default 20).' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: ['query'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        files: { type: 'array', items: { type: 'string' }, description: 'Matching relative file paths ordered shallowest first.' },
+        total_candidates: { type: 'integer', description: 'Total candidate files evaluated.' },
+      },
+      required: ['files'],
+    },
+  },
+  {
+    name: 'find_references',
+    title: 'Find Identifier References',
+    description:
+      'Find every place a symbol is referenced as a whole identifier across the indexed project, returning structured hits with file, line, and snippet (read-only, idempotent). Use before changing a function signature or renaming a symbol to inspect all call sites; use search_code instead to find definitions, or impact for transitive blast radius.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        symbol: { type: 'string', description: 'Identifier or symbol name to search across project references.' },
+        limit: { type: 'integer', default: 50, description: 'Maximum number of reference locations to return (default 50).' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: ['symbol'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        references: { type: 'array', items: { type: 'object' }, description: 'Structured reference occurrences with file, line, and snippet.' },
+        total_candidates: { type: 'integer', description: 'Total reference candidates evaluated.' },
+      },
+      required: ['references'],
+    },
+  },
+  {
+    name: 'impact',
+    title: 'Symbol Blast Radius',
+    description:
+      'Calculate the transitive blast radius of a symbol change via reverse-call walk, graded by confidence (read-only, idempotent). Use before refactoring or deleting a symbol to know every definition that could break; use diff_risk instead when reviewing an already-staged set of changed symbols.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        symbol: { type: 'string', description: 'Qualified or bare symbol identifier to evaluate for blast radius.' },
+        max_depth: { type: 'integer', default: 5, description: 'Maximum transitive call depth to traverse (default 5).' },
+        limit: { type: 'integer', default: 200, description: 'Maximum affected definitions to return (default 200).' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: ['symbol'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        affected: { type: 'array', items: { type: 'object' }, description: 'Definitions affected by changing this symbol, graded by confidence.' },
+        total_candidates: { type: 'integer', description: 'Total affected candidates evaluated.' },
+      },
+      required: ['affected'],
+    },
+  },
+  {
+    name: 'call_tree',
+    title: 'Symbol Call Tree',
+    description:
+      'Generate a nested caller ("in") or callee ("out") tree for a symbol, guarded against recursion cycles (read-only, idempotent). Use when exploring how execution flows into or out of a function; use impact instead for a flat transitive blast radius list.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        symbol: { type: 'string', description: 'Target symbol identifier to inspect.' },
+        direction: { type: 'string', enum: ['in', 'out'], default: 'in', description: 'Call direction: "in" for callers (who calls this) or "out" for callees (who this calls).' },
+        max_depth: { type: 'integer', default: 5, description: 'Maximum tree depth (default 5).' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: ['symbol'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        tree: { type: 'object', description: 'Nested call tree root with callers or callees.' },
+        direction: { type: 'string', enum: ['in', 'out'], description: 'Resolved call tree traversal direction.' },
+      },
+      required: ['tree'],
+    },
+  },
+  {
+    name: 'navigate',
+    title: 'Navigate Hierarchical Memory Map',
+    description:
+      'Navigate a hierarchical repository memory map supporting zoom in/out, next/previous sibling, and peek at content (read-only, idempotent). Use when exploring code organization hierarchically from project root down to modules; use get_hierarchy instead for an immediate vertical ancestor and descendant view.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cursor: { type: 'string', description: 'Current node ID (omit to start from root).' },
+        move: { description: 'Navigation move: "ZoomOut", "Next", "Prev", or an action object like { ZoomIn: { child: "id" } }.' },
+        max_children: { type: 'integer', default: 40, description: 'Cap on child nodes returned (default 40).' },
+        token_budget: { type: 'integer', default: 2048, description: 'Advisory token budget hint (default 2048).' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: [],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        node: { type: 'object', description: 'Current node details and metadata.' },
+        children: { type: 'array', items: { type: 'object' }, description: 'Child nodes at the current level.' },
+      },
+      required: ['node'],
+    },
+  },
+  {
+    name: 'get_hierarchy',
+    title: 'Get Item Vertical Hierarchy',
+    description:
+      'Retrieve every layer connected hierarchically to an item, including all ancestors (project to file) and descendant subtrees (read-only, idempotent). Use when you need the complete vertical context of a file or symbol in one call; use navigate instead to step interactively through sibling nodes.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        node: { type: 'string', description: 'The item node ID (from search_code or a navigate cursor).' },
+        max_children: { type: 'integer', default: 40, description: 'Cap on descendant nodes returned (default 40).' },
+        token_budget: { type: 'integer', default: 2048, description: 'Advisory token budget hint (default 2048).' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: [],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        ancestors: { type: 'array', items: { type: 'object' }, description: 'Ancestor layer nodes (project -> directory -> file -> symbol).' },
+        descendants: { type: 'array', items: { type: 'object' }, description: 'Descendant subtree nodes under this item.' },
+        descendants_total: { type: 'integer', description: 'Total descendant count.' },
+      },
+      required: ['ancestors', 'descendants'],
+    },
+  },
+  {
+    name: 'implementors',
+    title: 'Find Trait or Interface Implementors',
+    description:
+      'Find all types, classes, or structs implementing a specific trait or interface (read-only, idempotent). Use when inspecting polymorphic implementations or interface contracts; use search_code instead to locate the trait definition itself.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        symbol: { type: 'string', description: 'Trait or interface name (for example "Display" or "AuthService").' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: ['symbol'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        implementors: { type: 'array', items: { type: 'object' }, description: 'Types implementing the trait or interface.' },
+        total_candidates: { type: 'integer', description: 'Total implementor candidates evaluated.' },
+      },
+      required: ['implementors'],
+    },
+  },
+  {
+    name: 'dead_code',
+    title: 'Detect Dead or Unused Code',
+    description:
+      'Identify symbol definitions with zero in-namespace callers as cleanup candidates (read-only, idempotent). Use when auditing repositories for unused or dead functions and classes; use test_gaps instead to find code lacking test coverage.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', default: 200, description: 'Maximum unreferenced candidate definitions to return (default 200).' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: [],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        candidates: { type: 'array', items: { type: 'object' }, description: 'Definitions with zero in-namespace callers.' },
+        caveat: { type: 'string', description: 'Contextual reminder regarding exported entrypoints or dynamic calls.' },
+      },
+      required: ['candidates'],
+    },
+  },
+  {
+    name: 'test_gaps',
+    title: 'Find Code Without Test Coverage',
+    description:
+      'Discover non-test definitions that are not referenced by any test suite in the project (read-only, idempotent). Use when planning test suites or verifying coverage before merging PRs; use dead_code instead to find symbols with no callers anywhere.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', default: 200, description: 'Maximum uncovered candidate definitions to return (default 200).' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: [],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        gaps: { type: 'array', items: { type: 'object' }, description: 'Non-test definitions not referenced by any test file.' },
+        total_gaps: { type: 'integer', description: 'Total number of uncovered definitions found.' },
+      },
+      required: ['gaps'],
+    },
+  },
+  {
+    name: 'diff_risk',
+    title: 'Assess Diff Caller Risk',
+    description:
+      'Evaluate direct callers and dependencies at risk for a set of changed symbols or diff (read-only, idempotent). Use before approving or merging PRs to focus code reviews on high-risk blast radius; use explain_diff instead for a prose narrative of diff changes.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        changed: { type: 'array', items: { type: 'string' }, description: 'Qualified names of changed symbols or modified file paths.' },
+        diff: { type: 'string', description: 'Optional unified diff text to extract changed symbols from.' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: [],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        risks: { type: 'array', items: { type: 'object' }, description: 'Direct callers and downstream dependencies at risk.' },
+        summary: { type: 'string', description: 'Risk assessment summary.' },
+      },
+      required: ['risks'],
+    },
+  },
+  {
+    name: 'downstream_effects',
+    title: 'Trace Downstream Causal Effects',
+    description:
+      'Walk causal graph edges downstream from a memory to identify consequences and cascading effects (read-only, idempotent). Use after an incident or decision to see what downstream behaviors were influenced; use root_cause instead to walk upstream to originating causes.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Source memory or incident UUID to trace effects from.' },
+        max_depth: { type: 'integer', default: 8, description: 'Maximum causal edge traversal depth (default 8).' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: ['id'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        effects: { type: 'array', items: { type: 'object' }, description: 'Downstream causal consequences and linked memory records.' },
+        depth_reached: { type: 'integer', description: 'Maximum traversal depth explored.' },
+      },
+      required: ['effects'],
+    },
+  },
+  {
+    name: 'root_cause',
+    title: 'Trace Root Cause Upstream',
+    description:
+      'Walk causal graph edges upstream from an incident or bug memory to its originating cause (read-only, idempotent). Use when diagnosing why a regression or failure occurred; use downstream_effects instead to see what a decision impacted.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Target error, incident, or memory UUID to trace upstream.' },
+        max_depth: { type: 'integer', default: 8, description: 'Maximum causal edge traversal depth (default 8).' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: ['id'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        causes: { type: 'array', items: { type: 'object' }, description: 'Upstream causal path memories terminating at originating root cause.' },
+        root_cause_id: { type: 'string', description: 'UUID of the primary originating root cause.' },
+      },
+      required: ['causes'],
+    },
+  },
+  {
+    name: 'trace_provenance',
+    title: 'Trace Memory Provenance Chain',
+    description:
+      'Trace a memory record DerivedFrom provenance chain and combined trust score (read-only, idempotent). Use when verifying the lineage or authenticity of a learned fact; use root_cause instead to diagnose the cause of an incident.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Target memory UUID to trace provenance for.' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: ['id'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        chain: { type: 'array', items: { type: 'object' }, description: 'Ordered derivation chain from original source to current memory.' },
+        trust_score: { type: 'number', description: 'Combined provenance trust score (0.0-1.0).' },
+      },
+      required: ['chain'],
+    },
+  },
+  {
+    name: 'explain_diff',
+    title: 'Explain Unified Diff',
+    description:
+      'Synthesize natural-language analysis of a unified diff against indexed code definitions and architectural memories (read-only, idempotent). Use when reviewing code changes before committing or merging; use diff_risk instead for structured caller risk ratings.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        diff: { type: 'string', description: 'Unified git diff text to analyze.' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: ['diff'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        explanation: { type: 'string', description: 'Natural-language summary and architectural analysis of the diff.' },
+        impacted_symbols: { type: 'array', items: { type: 'string' }, description: 'List of symbols modified in the diff.' },
+      },
+      required: ['explanation'],
+    },
+  },
+  {
+    name: 'explain_error',
+    title: 'Explain Error or Stack Trace',
+    description:
+      'Analyze an error message or stack trace against indexed repository code and prior debugging memories (read-only, idempotent). Use when troubleshooting runtime errors, panics, or test failures; use root_cause instead when traversing causal graph records.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        error: { type: 'string', description: 'Error message, panic log, or stack trace text to analyze.' },
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: ['error'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        explanation: { type: 'string', description: 'Analysis of the root cause, failing frames, and suggested fixes.' },
+        suggested_fix: { type: 'string', description: 'Actionable code fix or remediation steps.' },
+      },
+      required: ['explanation'],
+    },
+  },
+  {
+    name: 'rename',
+    title: 'Prepare Symbol Rename Worklist',
+    description:
+      'Generate a reviewed edit worklist (file, line, snippet, and confidence) for renaming a symbol without applying automatic patches (read-only, idempotent). Use before renaming an identifier to review every call site needing changes; use find_references for raw reference search.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        symbol: { type: 'string', description: 'Current symbol or identifier name to rename.' },
+        new_name: { type: 'string', description: 'Proposed new name for the identifier.' },
+        limit: { type: 'integer', default: 200, description: 'Maximum occurrences to return in the worklist (default 200).' },
+        project_dir: { type: 'string', description: 'Optional local project directory root.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to MEMOREAL_NAMESPACE or "default"; never prefix with "org:").' },
+      },
+      required: ['symbol', 'new_name'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        worklist: { type: 'array', items: { type: 'object' }, description: 'Reviewed list of file, line, and replacement snippets.' },
+        total_occurrences: { type: 'integer', description: 'Total number of symbol references requiring update.' },
+      },
+      required: ['worklist'],
+    },
+  },
+  {
+    name: 'bootstrap_project',
+    title: 'Bootstrap Project Memory',
+    description:
+      'Index local repository documentation (CLAUDE.md, AGENTS.md, README.md) and top-level code symbols into Memoreal Cloud memory in a single Turn-1 bootstrap pass. Use at initial repository setup or session cold start to prime memory without manual entry; use encode_memory instead for single ongoing facts, or search_code to query indexed symbols.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_dir: { type: 'string', description: 'Optional project root directory on local disk (defaults to current working directory).' },
+        path: { type: 'string', description: 'Alias for project_dir.' },
+        namespace: { type: 'string', description: 'Logical workspace namespace (defaults to auto-derived canonical namespace; never prefix with "org:").' },
+        write_ide_rules: { type: 'boolean', default: false, description: 'Whether to write IDE rule files (like .cursor/rules/memoreal.mdc) with .bak backups.' },
+      },
+      required: [],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        bootstrapped: { type: 'boolean', description: 'True if repository documentation and symbols were indexed.' },
+        namespace: { type: 'string', description: 'Canonical project namespace used for indexing.' },
+        imported_files: { type: 'array', items: { type: 'string' }, description: 'Project documentation files imported into semantic memory.' },
+        symbols_indexed: { type: 'integer', description: 'Number of code symbol definitions batched into cloud memory.' },
+      },
+      required: ['bootstrapped', 'namespace'],
     },
   },
 ]);

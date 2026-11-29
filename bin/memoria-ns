@@ -10,6 +10,7 @@ if [ -x "$DIR/memoreal-ns" ]; then
 fi
 P="${1:-$PWD}"
 case "$P" in
+    */.worktrees/*) P="${P%%/.worktrees/*}" ;;
     */.claude/worktrees/*) P="${P%%/.claude/worktrees/*}" ;;
     */.opencode/worktrees/*) P="${P%%/.opencode/worktrees/*}" ;;
 esac

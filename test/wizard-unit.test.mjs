@@ -1179,6 +1179,278 @@ describe('wizard-unit', () => {
       assert.equal(res.workspace, 'fallback-org');
       assert.ok(fs.existsSync(res.configPath));
     });
+
+    it('connect_account approval triggers provisionMemorealAgentAssets and provisions agent assets', async () => {
+      const tmpProject = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-project-test-'));
+      const projectCursorDir = path.join(tmpProject, '.cursor');
+      fs.mkdirSync(projectCursorDir, { recursive: true });
+
+      try {
+        const mockFetch = async (url) => {
+          if (url.endsWith('/v1/auth/device/start')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                device_code: 'code_prov_test',
+                user_code: 'PROV-1111',
+                verification_uri: 'https://memoreal.kolivri.com/connect',
+                expires_in: 300,
+                interval: 0.05,
+              }),
+            };
+          }
+          if (url.endsWith('/v1/auth/device/poll')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                status: 'approved',
+                api_key: 'mem_dev_provision_key_123',
+                workspace: { id: 'ws_prov' },
+              }),
+            };
+          }
+          throw new Error(`Unexpected fetch ${url}`);
+        };
+
+        const controller = createConnectWizardController({
+          getApiUrl: () => 'https://mock.memoria.kolivri.com',
+          getExistingApiKey: () => '',
+          fetchImpl: mockFetch,
+          homeDir: tmpHome,
+          projectDir: tmpProject,
+          env: { MEMOREAL_HOME: tmpHome, MEMOREAL_NO_BROWSER: '1' },
+        });
+
+        await controller.handleConnectAccount({ action: 'start' });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+
+        const binFile = path.join(tmpHome, '.memoreal', 'bin', 'memoreal-ns');
+        assert.ok(fs.existsSync(binFile), 'memoreal-ns binary must be installed');
+        const binStat = fs.statSync(binFile);
+        assert.equal(binStat.mode & 0o777, 0o755, 'memoreal-ns must have 0755 permissions');
+
+        const projectRule = path.join(projectCursorDir, 'rules', 'memoreal.mdc');
+        assert.ok(fs.existsSync(projectRule), 'project .cursor/rules/memoreal.mdc must be provisioned');
+
+        controller.close();
+      } finally {
+        fs.rmSync(tmpProject, { recursive: true, force: true });
+      }
+    });
+
+    it('runCliSetupWizard (init): provisions agent assets and auto-bootstraps project repo via /v1/memories/import and /v1/memories/batch', async () => {
+      const tmpProject = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-init-project-'));
+      fs.writeFileSync(path.join(tmpProject, 'package.json'), JSON.stringify({ name: 'init-demo', version: '1.0.0' }));
+      fs.writeFileSync(path.join(tmpProject, 'CLAUDE.md'), '# Demo Project\nInstructions for Claude');
+      const srcDir = path.join(tmpProject, 'src');
+      fs.mkdirSync(srcDir, { recursive: true });
+      fs.writeFileSync(path.join(srcDir, 'index.js'), 'export function executeWork() {\n  return 42;\n}\n');
+
+      const importCalls = [];
+      const batchCalls = [];
+
+      try {
+        const mockFetch = async (url, opts) => {
+          if (url.endsWith('/v1/health')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({ status: 'healthy', workspace: 'demo-init-ws' }),
+            };
+          }
+          if (url.endsWith('/v1/memories/import')) {
+            const body = JSON.parse(opts.body);
+            importCalls.push({ url, body, headers: opts.headers });
+            return { ok: true, status: 200, json: async () => ({ success: true }) };
+          }
+          if (url.endsWith('/v1/memories/batch')) {
+            const body = JSON.parse(opts.body);
+            batchCalls.push({ url, body, headers: opts.headers });
+            return { ok: true, status: 200, json: async () => ({ success: true }) };
+          }
+          throw new Error(`Unexpected URL: ${url}`);
+        };
+
+        const mockOutput = new Writable({ write(c, e, cb) { cb(); } });
+
+        const res = await runCliSetupWizard({
+          argv: ['init', '--key', 'mem_dev_init_sample_key'],
+          output: mockOutput,
+          homeDir: tmpHome,
+          projectDir: tmpProject,
+          env: { MEMOREAL_HOME: tmpHome },
+          fetchImpl: mockFetch,
+        });
+
+        assert.equal(res.ok, true);
+        assert.ok(fs.existsSync(path.join(tmpHome, '.memoreal', 'bin', 'memoreal-ns')));
+
+        assert.ok(res.bootstrap);
+        assert.equal(res.bootstrap.success, true);
+        assert.ok(res.bootstrap.importedCount >= 1);
+        assert.ok(res.bootstrap.symbolsIndexed >= 1);
+
+        assert.ok(importCalls.length >= 1, 'Should call /v1/memories/import for CLAUDE.md');
+        assert.equal(importCalls[0].headers.Authorization, 'Bearer mem_dev_init_sample_key');
+        assert.match(importCalls[0].body.content, /# Demo Project/);
+        assert.equal(importCalls[0].body.type, 'semantic');
+
+        assert.equal(batchCalls.length, 1, 'Should call /v1/memories/batch for symbols');
+        assert.equal(batchCalls[0].headers.Authorization, 'Bearer mem_dev_init_sample_key');
+        assert.ok(batchCalls[0].body.memories.some((m) => m.content.includes('executeWork')));
+      } finally {
+        fs.rmSync(tmpProject, { recursive: true, force: true });
+      }
+    });
+
+    it('runCliSetupWizard (setup): auto-bootstraps project repository when project markers exist', async () => {
+      const tmpProject = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-setup-project-'));
+      fs.writeFileSync(path.join(tmpProject, 'README.md'), '# Setup Demo Repo');
+      fs.writeFileSync(path.join(tmpProject, 'package.json'), '{"name":"setup-demo"}');
+
+      let importCalled = false;
+      let batchCalled = false;
+
+      try {
+        const mockFetch = async (url, opts) => {
+          if (url.endsWith('/v1/health')) {
+            return { ok: true, status: 200, json: async () => ({ status: 'healthy' }) };
+          }
+          if (url.endsWith('/v1/memories/import')) {
+            importCalled = true;
+            return { ok: true, status: 200, json: async () => ({ success: true }) };
+          }
+          if (url.endsWith('/v1/memories/batch')) {
+            batchCalled = true;
+            return { ok: true, status: 200, json: async () => ({ success: true }) };
+          }
+          throw new Error(`Unexpected URL: ${url}`);
+        };
+
+        const mockOutput = new Writable({ write(c, e, cb) { cb(); } });
+
+        const res = await runCliSetupWizard({
+          argv: ['setup', '--key', 'mem_dev_setup_sample_key'],
+          output: mockOutput,
+          homeDir: tmpHome,
+          projectDir: tmpProject,
+          env: { MEMOREAL_HOME: tmpHome },
+          fetchImpl: mockFetch,
+        });
+
+        assert.equal(res.ok, true);
+        assert.equal(importCalled, true);
+        assert.ok(res.bootstrap);
+        assert.equal(res.bootstrap.success, true);
+      } finally {
+        fs.rmSync(tmpProject, { recursive: true, force: true });
+      }
+    });
+
+    it('runCliSetupWizard: skips bootstrap when --no-bootstrap flag is passed', async () => {
+      const tmpProject = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-noboot-project-'));
+      fs.writeFileSync(path.join(tmpProject, 'CLAUDE.md'), '# Should Not Be Imported');
+      fs.writeFileSync(path.join(tmpProject, 'package.json'), '{"name":"noboot"}');
+
+      try {
+        const mockFetch = async (url) => {
+          if (url.endsWith('/v1/health')) {
+            return { ok: true, status: 200, json: async () => ({ status: 'healthy' }) };
+          }
+          // Must NEVER reach memory endpoints when --no-bootstrap is set
+          if (url.includes('/v1/memories/')) {
+            throw new Error(`Unexpected call to memory endpoint: ${url}`);
+          }
+          throw new Error(`Unexpected URL: ${url}`);
+        };
+
+        const mockOutput = new Writable({ write(c, e, cb) { cb(); } });
+
+        const res = await runCliSetupWizard({
+          argv: ['setup', '--key', 'mem_dev_noboot_key', '--no-bootstrap'],
+          output: mockOutput,
+          homeDir: tmpHome,
+          projectDir: tmpProject,
+          env: { MEMOREAL_HOME: tmpHome },
+          fetchImpl: mockFetch,
+        });
+
+        assert.equal(res.ok, true);
+        assert.equal(res.bootstrap, null);
+        assert.ok(fs.existsSync(path.join(tmpHome, '.memoreal', 'bin', 'memoreal-ns')), 'memoreal-ns still provisioned');
+      } finally {
+        fs.rmSync(tmpProject, { recursive: true, force: true });
+      }
+    });
+
+    it('runCliSetupWizard (--browser): auto-bootstraps project repo upon successful OAuth authorization', async () => {
+      const tmpProject = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-browser-project-'));
+      fs.writeFileSync(path.join(tmpProject, 'package.json'), '{"name":"browser-demo"}');
+      fs.writeFileSync(path.join(tmpProject, 'AGENTS.md'), '# Agent Instructions');
+
+      let importCount = 0;
+
+      try {
+        const mockFetch = async (url) => {
+          if (url.endsWith('/v1/auth/device/start')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                device_code: 'code_browser_boot',
+                user_code: 'BOOT-2222',
+                verification_uri: 'https://memoreal.kolivri.com/connect',
+                expires_in: 300,
+                interval: 0.05,
+              }),
+            };
+          }
+          if (url.endsWith('/v1/auth/device/poll')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                status: 'approved',
+                api_key: 'mem_dev_browser_boot_key',
+                workspace: 'browser-boot-org',
+              }),
+            };
+          }
+          if (url.endsWith('/v1/health')) {
+            return { ok: true, status: 200, json: async () => ({ status: 'healthy' }) };
+          }
+          if (url.endsWith('/v1/memories/import')) {
+            importCount++;
+            return { ok: true, status: 200, json: async () => ({ success: true }) };
+          }
+          if (url.endsWith('/v1/memories/batch')) {
+            return { ok: true, status: 200, json: async () => ({ success: true }) };
+          }
+          throw new Error(`Unexpected fetch ${url}`);
+        };
+
+        const mockOutput = new Writable({ write(c, e, cb) { cb(); } });
+
+        const res = await runCliSetupWizard({
+          argv: ['--browser'],
+          output: mockOutput,
+          homeDir: tmpHome,
+          projectDir: tmpProject,
+          env: { MEMOREAL_HOME: tmpHome, MEMOREAL_NO_BROWSER: '1' },
+          fetchImpl: mockFetch,
+        });
+
+        assert.equal(res.ok, true);
+        assert.ok(res.bootstrap);
+        assert.equal(res.bootstrap.success, true);
+        assert.ok(importCount >= 1);
+        assert.ok(fs.existsSync(path.join(tmpHome, '.memoreal', 'bin', 'memoreal-ns')));
+      } finally {
+        fs.rmSync(tmpProject, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('verifyApiKeyAuth', () => {

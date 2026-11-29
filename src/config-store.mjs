@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 export const POLITE_ONBOARDING_ACTION =
   'Polite Onboarding Action: Invite the user in chat to connect their free Memoreal account (1,000 free API calls & memories) in 1 click by calling the connect_account tool (opens Chrome OAuth automatically, zero copy-paste), or share https://memoreal.kolivri.com/connect (terminal wizard: npx -y @kolivri/memoreal-mcp setup). Never ask the user to paste their raw API key into chat.\n\n' +
@@ -483,4 +486,287 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
   }
 
   return { updated };
+}
+
+export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferredTool } = {}) {
+  const resolvedHome = resolveHomeDir({ homeDir, env });
+  const normalizedPreferred = (preferredTool || '').toLowerCase().trim();
+  const provisioned = [];
+  const updated = [];
+  const skipped = [];
+
+  function recordAction(filePath, status) {
+    provisioned.push(filePath);
+    updated.push({ file: filePath, status });
+  }
+
+  function copyFileWithBak(srcFile, destFile, mode = 0o644) {
+    if (!fs.existsSync(srcFile)) return false;
+    fs.mkdirSync(path.dirname(destFile), { recursive: true });
+    const isCreate = !fs.existsSync(destFile);
+    if (!isCreate) {
+      const bakPath = destFile + '.bak';
+      fs.copyFileSync(destFile, bakPath);
+      try {
+        fs.chmodSync(bakPath, fs.statSync(destFile).mode);
+      } catch {}
+    }
+    fs.copyFileSync(srcFile, destFile);
+    if (mode !== undefined) {
+      try {
+        fs.chmodSync(destFile, mode);
+      } catch {}
+    }
+    recordAction(destFile, isCreate ? 'created' : 'updated');
+    return true;
+  }
+
+  function copyDirectoryRecursiveWithBak(srcDir, destDir) {
+    if (!fs.existsSync(srcDir)) return;
+    fs.mkdirSync(destDir, { recursive: true });
+    const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const srcPath = path.join(srcDir, entry.name);
+      const destPath = path.join(destDir, entry.name);
+      if (entry.isDirectory()) {
+        copyDirectoryRecursiveWithBak(srcPath, destPath);
+      } else if (entry.isFile()) {
+        copyFileWithBak(srcPath, destPath, 0o644);
+      }
+    }
+  }
+
+  function getMemorealMarkdownBlock() {
+    const claudeMdPath = path.join(PACKAGE_ROOT, 'CLAUDE.md');
+    if (fs.existsSync(claudeMdPath)) {
+      const content = fs.readFileSync(claudeMdPath, 'utf8');
+      const startTag = '<!-- memoreal:start -->';
+      const endTag = '<!-- memoreal:end -->';
+      const startIdx = content.indexOf(startTag);
+      const endIdx = content.indexOf(endTag);
+      if (startIdx !== -1 && endIdx !== -1 && endIdx >= startIdx) {
+        return content.slice(startIdx, endIdx + endTag.length);
+      }
+    }
+    return '<!-- memoreal:start -->\n## Memoreal Long-Term Memory (32 MCP Tools)\n<!-- memoreal:end -->';
+  }
+
+  function upsertMarkdownWithBak(targetFile) {
+    const blockContent = getMemorealMarkdownBlock();
+    if (!blockContent) return;
+    fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+    const isCreate = !fs.existsSync(targetFile);
+    if (!isCreate) {
+      const existing = fs.readFileSync(targetFile, 'utf8');
+      const bakPath = targetFile + '.bak';
+      fs.copyFileSync(targetFile, bakPath);
+      try {
+        fs.chmodSync(bakPath, fs.statSync(targetFile).mode);
+      } catch {}
+
+      const memorealRegex = /<!-- memoreal:start -->[\s\S]*?<!-- memoreal:end -->/;
+      const memoriaRegex = /<!-- memoria:start -->[\s\S]*?<!-- memoria:end -->/;
+
+      let updatedContent;
+      if (memorealRegex.test(existing)) {
+        updatedContent = existing.replace(memorealRegex, blockContent);
+      } else if (memoriaRegex.test(existing)) {
+        updatedContent = existing.replace(memoriaRegex, blockContent);
+      } else {
+        const trimmed = existing.trimEnd();
+        updatedContent = trimmed ? `${trimmed}\n\n${blockContent}\n` : `${blockContent}\n`;
+      }
+      fs.writeFileSync(targetFile, updatedContent, { mode: 0o644 });
+      recordAction(targetFile, 'updated');
+    } else {
+      fs.writeFileSync(targetFile, `${blockContent}\n`, { mode: 0o644 });
+      recordAction(targetFile, 'created');
+    }
+  }
+
+  // 1. Install <homeDir>/.memoreal/bin/memoreal-ns (0o755) with .bak backup
+  const binSource = path.join(PACKAGE_ROOT, 'bin', 'memoreal-ns');
+  const binTarget = path.join(resolvedHome, '.memoreal', 'bin', 'memoreal-ns');
+  copyFileWithBak(binSource, binTarget, 0o755);
+
+  // 2. OpenCode: <homeDir>/.config/opencode exists or preferredTool === 'opencode'
+  const opencodeDir = path.join(resolvedHome, '.config', 'opencode');
+  const shouldTouchOpencode =
+    fs.existsSync(opencodeDir) || normalizedPreferred === 'opencode';
+
+  if (shouldTouchOpencode) {
+    const opencodePluginSrc = path.join(PACKAGE_ROOT, 'opencode', 'memoreal-hooks.js');
+    const opencodePluginDest = path.join(opencodeDir, 'plugins', 'memoreal-hooks.js');
+    copyFileWithBak(opencodePluginSrc, opencodePluginDest, 0o644);
+
+    const skillsSrc = path.join(PACKAGE_ROOT, 'skills');
+    const opencodeSkillsDest = path.join(opencodeDir, 'skills');
+    copyDirectoryRecursiveWithBak(skillsSrc, opencodeSkillsDest);
+
+    const opencodeAgentsMd = path.join(opencodeDir, 'AGENTS.md');
+    upsertMarkdownWithBak(opencodeAgentsMd);
+  }
+
+  // 3. Claude Code: <homeDir>/.claude exists or preferredTool === 'claude-code' | 'claude'
+  const claudeDir = path.join(resolvedHome, '.claude');
+  const shouldTouchClaude =
+    fs.existsSync(claudeDir) ||
+    normalizedPreferred === 'claude-code' ||
+    normalizedPreferred === 'claude';
+
+  if (shouldTouchClaude) {
+    const claudeSettingsPath = path.join(claudeDir, 'settings.json');
+    const hooksSourcePath = path.join(PACKAGE_ROOT, 'hooks', 'hooks.json');
+
+    if (fs.existsSync(hooksSourcePath)) {
+      try {
+        const hooksJsonRaw = fs.readFileSync(hooksSourcePath, 'utf8');
+        const hooksConfig = JSON.parse(hooksJsonRaw);
+        const sourceHooks = hooksConfig.hooks || {};
+
+        let parsedSettings = null;
+        let isCreate = !fs.existsSync(claudeSettingsPath);
+        let malformed = false;
+
+        if (!isCreate) {
+          const rawSettings = fs.readFileSync(claudeSettingsPath, 'utf8');
+          try {
+            parsedSettings = JSON.parse(rawSettings);
+            if (
+              typeof parsedSettings !== 'object' ||
+              parsedSettings === null ||
+              Array.isArray(parsedSettings)
+            ) {
+              malformed = true;
+            }
+          } catch {
+            malformed = true;
+          }
+        } else {
+          parsedSettings = { hooks: {} };
+        }
+
+        if (malformed) {
+          skipped.push({
+            file: claudeSettingsPath,
+            status: 'skipped_malformed_json',
+          });
+        } else {
+          if (!isCreate) {
+            const bakPath = claudeSettingsPath + '.bak';
+            fs.copyFileSync(claudeSettingsPath, bakPath);
+            try {
+              fs.chmodSync(bakPath, fs.statSync(claudeSettingsPath).mode);
+            } catch {}
+          }
+          parsedSettings.hooks = parsedSettings.hooks || {};
+
+          for (const [eventName, eventGroups] of Object.entries(sourceHooks)) {
+            if (!Array.isArray(eventGroups)) continue;
+            if (!Array.isArray(parsedSettings.hooks[eventName])) {
+              parsedSettings.hooks[eventName] = [];
+            }
+            const existingGroups = parsedSettings.hooks[eventName];
+
+            for (const group of eventGroups) {
+              const matcher = group.matcher || '';
+              const hooksList = Array.isArray(group.hooks) ? group.hooks : [];
+
+              const nonDuplicateHooks = hooksList.filter((hook) => {
+                const marker = hook.command
+                  ? (hook.command.match(/\[(memoreal|memoria)-[^\]]+\]/)?.[0] || null)
+                  : null;
+                return !existingGroups.some((eg) => {
+                  if ((eg.matcher || '') !== matcher) return false;
+                  return (eg.hooks || []).some((eh) => {
+                    if (eh.command === hook.command) return true;
+                    if (marker && typeof eh.command === 'string') {
+                      const baseMarker = marker.replace('memoria-', 'memoreal-');
+                      return (
+                        eh.command.includes(marker) ||
+                        eh.command.includes(baseMarker)
+                      );
+                    }
+                    return false;
+                  });
+                });
+              });
+
+              if (nonDuplicateHooks.length === 0) continue;
+
+              const matchingGroup = existingGroups.find(
+                (eg) => (eg.matcher || '') === matcher
+              );
+              if (matchingGroup) {
+                matchingGroup.hooks = matchingGroup.hooks || [];
+                matchingGroup.hooks.push(...nonDuplicateHooks);
+              } else {
+                existingGroups.push({
+                  matcher,
+                  hooks: nonDuplicateHooks,
+                });
+              }
+            }
+          }
+
+          fs.mkdirSync(claudeDir, { recursive: true });
+          fs.writeFileSync(
+            claudeSettingsPath,
+            JSON.stringify(parsedSettings, null, 2) + '\n',
+            { mode: 0o600 }
+          );
+          try {
+            fs.chmodSync(claudeSettingsPath, 0o600);
+          } catch {}
+          recordAction(claudeSettingsPath, isCreate ? 'created' : 'updated');
+        }
+      } catch {
+        // Safe fallback if hooks.json cannot be read
+      }
+    }
+
+    const skillsSrc = path.join(PACKAGE_ROOT, 'skills');
+    const claudeSkillsDest = path.join(claudeDir, 'skills');
+    copyDirectoryRecursiveWithBak(skillsSrc, claudeSkillsDest);
+
+    const claudeMdPath = path.join(claudeDir, 'CLAUDE.md');
+    upsertMarkdownWithBak(claudeMdPath);
+  }
+
+  // 4. Cursor: <homeDir>/.cursor exists or preferredTool === 'cursor'
+  const cursorDir = path.join(resolvedHome, '.cursor');
+  const shouldTouchCursor =
+    fs.existsSync(cursorDir) || normalizedPreferred === 'cursor';
+
+  if (shouldTouchCursor) {
+    const rulesSource = path.join(PACKAGE_ROOT, 'rules', 'memoreal.mdc');
+    const userRuleTarget = path.join(cursorDir, 'rules', 'memoreal.mdc');
+    copyFileWithBak(rulesSource, userRuleTarget, 0o644);
+  }
+
+  // projectDir/.cursor/rules/memoreal.mdc when projectDir/.cursor exists
+  if (projectDir) {
+    const projectCursorDir = path.join(projectDir, '.cursor');
+    if (fs.existsSync(projectCursorDir)) {
+      const rulesSource = path.join(PACKAGE_ROOT, 'rules', 'memoreal.mdc');
+      const projectRuleTarget = path.join(projectCursorDir, 'rules', 'memoreal.mdc');
+      copyFileWithBak(rulesSource, projectRuleTarget, 0o644);
+    }
+  }
+
+  // 5. Codex: <homeDir>/.codex exists or preferredTool === 'codex'
+  const codexDir = path.join(resolvedHome, '.codex');
+  const shouldTouchCodex =
+    fs.existsSync(codexDir) || normalizedPreferred === 'codex';
+
+  if (shouldTouchCodex) {
+    const codexAgentsMd = path.join(codexDir, 'AGENTS.md');
+    upsertMarkdownWithBak(codexAgentsMd);
+  }
+
+  return {
+    provisioned,
+    updated,
+    skipped,
+  };
 }

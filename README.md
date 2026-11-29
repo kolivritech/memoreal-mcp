@@ -25,7 +25,31 @@
 
 ## Installation
 
-### 1. One-Line Auto-Installer (15 AI Clients + Claude Code Lifecycle Hooks)
+### 1. Interactive CLI Setup & Auto-Hook Provisioning (Recommended)
+
+Run the zero-dependency interactive setup wizard to configure your API key, auto-provision client lifecycle hooks and skills, and index your repository:
+
+```bash
+# Interactive setup with automatic client detection
+npx -y @kolivri/memoreal-mcp setup
+
+# Or alias
+npx -y @kolivri/memoreal-mcp init
+
+# Setup with direct API key and target specific client
+npx -y @kolivri/memoreal-mcp setup --key "mem_..." --tool opencode
+
+# Setup without cold-start repository indexing
+npx -y @kolivri/memoreal-mcp setup --no-bootstrap
+```
+
+**What the setup wizard auto-provisions:**
+- **Automated Client Detection**: Configures Claude Code, Cursor, OpenCode, Codex, Windsurf, and VS Code MCP configs.
+- **Agent Lifecycle Hooks & Skills**: Copies plugins/skills and configures lifecycle hooks (`SessionStart`, `PreCompact`, `PostCompact`, `UserPromptSubmit`, `PostToolUse`, `TaskCompleted`, `Stop`) with `.bak` safety backups.
+- **Canonical Worktree Resolver**: Installs `~/.memoreal/bin/memoreal-ns` (`0o755`) to ensure git worktrees share canonical repository memory namespaces without `org:` prefixes.
+- **Turn-1 Cold-Start Indexing**: Automatically indexes repository guidance (`CLAUDE.md`, `AGENTS.md`, `README.md`) and code symbols into Memoreal Cloud (unless `--no-bootstrap` is passed).
+
+### 2. One-Line Auto-Installer (15 AI Clients + Claude Code Lifecycle Hooks)
 
 Automatically configures Claude Code, Cursor, Windsurf, VS Code, Claude Desktop, OpenCode, Cline, Roo Code, Continue, Zed, Goose, PearAI, Trae, Void, and Melty:
 
@@ -39,7 +63,7 @@ curl -fsSL --proto '=https' --tlsv1.2 https://memoreal.kolivri.com/downloads/ins
 $env:MEMOREAL_KEY="YOUR_MEMOREAL_API_KEY"; irm https://memoreal.kolivri.com/downloads/install.ps1 | iex
 ```
 
-### 2. Claude Code (`claude mcp add`)
+### 3. Claude Code (`claude mcp add`)
 
 ```bash
 claude mcp add memoreal \
@@ -47,7 +71,7 @@ claude mcp add memoreal \
   -- npx -y @kolivri/memoreal-mcp
 ```
 
-### 3. Cursor (`~/.cursor/mcp.json`) & Claude Desktop (`claude_desktop_config.json`)
+### 4. Cursor (`~/.cursor/mcp.json`) & Claude Desktop (`claude_desktop_config.json`)
 
 ```json
 {
@@ -64,7 +88,7 @@ claude mcp add memoreal \
 }
 ```
 
-### 4. OpenCode (`~/.config/opencode/opencode.json`)
+### 5. OpenCode (`~/.config/opencode/opencode.json`)
 
 ```json
 {
@@ -82,7 +106,7 @@ claude mcp add memoreal \
 }
 ```
 
-### 5. Docker
+### 6. Docker
 
 ```bash
 docker build -t memoreal-mcp .
@@ -94,24 +118,59 @@ docker run -i --rm \
 
 ---
 
-## 14 MCP Tools (`https://memoreal.kolivri.com/v1/mcp`)
+## 32 MCP Tools (`https://memoreal.kolivri.com/v1/mcp`)
+
+### Core Memory & Context (10 Tools)
 
 | Tool | Required Args | Description |
 | --- | --- | --- |
+| `build_context` | `query` | Assemble a token-budgeted `<memory_context>` block grouped into Core Rules, Established Facts, and Recent Context. |
+| `recall_memories` | `query` | Retrieve top memories ranked deterministically by Memoreal Cloud within `token_budget`. |
 | `encode_memory` | `content` | Store a new memory in Memoreal Cloud with tier (`episodic`, `semantic`, `buffer`, `core`), `salience` (`0.0–1.0`), `namespace`, and `context` pairs. |
 | `batch_encode` | `memories` | Atomically encode an array of memories in a single call. |
-| `recall_memories` | `query` | Retrieve top memories ranked deterministically by Memoreal Cloud within `token_budget`. |
-| `build_context` | `query` | Assemble a token-budgeted `<memory_context>` block grouped into Core Rules, Established Facts, and Recent Context. |
 | `forget_memory` | `id` | Delete a specific memory and its incident graph edges by ID. |
 | `delete_by_context` | `key`, `value` | Delete all memories matching a specific `[key, value]` context metadata pair. |
 | `feedback` | `id`, `useful` | Record positive/negative utility feedback on a memory and adjust its salience score. |
 | `consolidate` | `namespace` | Deduplicate memories within a namespace and promote recurring high-salience episodic memories to `Semantic` tier. |
 | `health` | *(none)* | Return Memoreal Cloud engine health, active memory/edge counts, and tier distribution. |
 | `stats` | `namespace` | Return per-namespace memory count, edge count, and tier distribution. |
+
+### Code Intelligence & Navigation (9 Tools)
+
+| Tool | Required Args | Description |
+| --- | --- | --- |
+| `bootstrap_project` | *(optional: `project_dir`, `namespace`)* | Turn-1 cold-start project indexing: parses instructions (`CLAUDE.md`, `AGENTS.md`, `README.md`) and indexes top-level code symbols into Memoreal Cloud. |
 | `search_code` | `query` | Search indexed code symbol definitions and references with file paths and line numbers. |
 | `explain_code` | `target` | Explain a symbol: definitions, workspace references, related tests, and associated architectural memories. |
+| `find_file` | `pattern` | Resolve file or directory paths matching a pattern or name across the workspace. |
+| `find_references` | `symbol` | Find all call-sites and symbol references across the indexed workspace. |
+| `call_tree` | `symbol` | Generate caller/callee hierarchy trees (`direction: "in" \| "out"`, `max_depth`). |
+| `navigate` | *(optional: `namespace`, `cursor`, `move`)* | Stateless hierarchical cursor walk across project, directory, file, and definition layers. |
+| `get_hierarchy` | `node` | Single-shot retrieval of all ancestor layers and full descendant subtree around a node. |
+| `implementors` | `interface_name` | List concrete implementations and classes implementing an interface, trait, or abstract type. |
+
+### Architecture, Quality & Diagnostics (10 Tools)
+
+| Tool | Required Args | Description |
+| --- | --- | --- |
+| `impact` | `target` | Compute blast radius, affected call-sites, and test dependencies before changing a symbol or file. |
+| `dead_code` | *(optional: `path`)* | Detect unreferenced symbols, orphan functions, and unreachable code paths across workspace. |
+| `test_gaps` | *(optional: `path`)* | Identify untested symbols, uncovered edge cases, and missing test suites. |
+| `diff_risk` | *(optional: `diff`, `path`)* | Compute deterministic risk score, hotspot warnings, and reviewer checklists for code diffs. |
+| `downstream_effects` | `target` | Evaluate cascading architectural impact and downstream service dependencies. |
+| `root_cause` | `error` | Trace error logs, crash signatures, and stack traces back to root cause symbols. |
+| `trace_provenance` | `symbol` | Trace symbol origin, commit history, architectural decisions, and original rationale. |
+| `explain_diff` | *(optional: `diff`, `path`)* | Provide structured code review explanations and risk highlights for git changes. |
+| `explain_error` | `error` | Diagnose runtime exceptions, compiler errors, and stack traces with targeted fix advice. |
+| `rename` | `old_name`, `new_name` | Calculate a complete, safe symbol rename plan across all call-sites and definitions. |
+
+### Multi-Agent Coordination & Setup (3 Tools)
+
+| Tool | Required Args | Description |
+| --- | --- | --- |
 | `list_agent_wings` | *(none)* | List specialist multi-agent wings (`architect`, `reviewer`, `qa`, `security`, `ops`) and active memory counts. |
 | `handoff_to_agent` | `from_wing`, `to_wing`, `summary`, `task` | Record a structured context handoff between specialist agent wings. |
+| `connect_account` | *(optional: `action`, `device_code`)* | Interactive 3-click in-chat setup wizard for Memoreal credentials and client configuration. |
 
 ---
 

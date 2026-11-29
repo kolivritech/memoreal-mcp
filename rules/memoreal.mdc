@@ -1,11 +1,27 @@
 ---
 name: memoreal-workflow
-description: Use Memoreal MCP tools for deterministic cross-session memory, belief revision, and code intelligence before grepping files blind
+description: Use 32 Memoreal MCP tools for deterministic cross-session memory, belief revision, and code intelligence before grepping files blind
 alwaysApply: true
 ---
 
 memoreal-workflow:
 
-- At the start of a coding session, call `build_context` with your project `namespace` and a concise task query (and `health` in parallel) to load prior architectural decisions, user rules, and active tasks into Memoreal.
-- Before grepping blind or assuming missing context, call `recall_memories`, `search_code`, or `explain_code`.
-- Persist durable architectural decisions, bug root causes, and user corrections with `encode_memory` (or `batch_encode` for multiple facts), rate recalled memories with `feedback`, and run `consolidate` at session wrap-up.
+- **Turn-1 Cold Start & Session Initialization**:
+  - On Turn 1 of a newly checked-out or unindexed project, call `bootstrap_project` to index project markdown instructions (`CLAUDE.md`, `AGENTS.md`, `README.md`) and top-level code symbols into Memoreal Cloud.
+  - At the start of every session, call `build_context` with your canonical project `namespace` and a concise task query (and `health` in parallel) to load prior architectural decisions, user rules, and active tasks.
+  - Derive `namespace` from the repository root (replacing `/` with `-`), stripping worktree subpaths (`/.worktrees/*`, `/.claude/worktrees/*`, `/.opencode/worktrees/*`) and without `org:` prefix, guaranteeing all git worktrees share canonical project memories.
+
+- **Deterministic Code Intelligence & Graph Navigation (16 Tools)**:
+  - Locating files & symbols: call `find_file` and `search_code` instead of filesystem directory scans.
+  - Before modifying a shared symbol: call `find_references` for all workspace usages, `impact` for blast radius, and `call_tree` (`direction: 'in' | 'out'`) to trace call hierarchy.
+  - Structural navigation: use `navigate` (cursor walk) and `get_hierarchy` (ancestor & descendant subtrees) to explore project structure coarse-to-fine before bulk file reads.
+  - Implementations & code hygiene: inspect `implementors` for interface implementors, detect `dead_code`, and analyze `test_gaps`.
+  - Risk & diagnostics: evaluate `diff_risk` for pull requests, determine `downstream_effects`, identify `root_cause` for errors, inspect `trace_provenance` for symbol origin, review git diffs with `explain_diff`, and diagnose runtime/compiler errors with `explain_error`.
+  - Refactoring: execute safe symbol renames with `rename`.
+
+- **Memory Lifecycle, Hygiene & Multi-Agent Coordination**:
+  - Before assuming missing context, call `recall_memories`, `search_code`, or `explain_code`.
+  - Persist durable architectural decisions, bug root causes, and user corrections with `encode_memory` (or `batch_encode`), rate recalled memories with `feedback`, and remove obsolete memories with `forget_memory` or `delete_by_context`.
+  - Multi-agent workflows: coordinate specialist wings with `list_agent_wings` and `handoff_to_agent`.
+  - Interactive onboarding: call `connect_account` for in-chat credential setup.
+  - At session wrap-up, run `consolidate` and verify memory counts with `stats`.
