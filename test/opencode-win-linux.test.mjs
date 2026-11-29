@@ -423,7 +423,7 @@ describe("WS-1: Windows Backslash & Linux XDG_CONFIG_HOME Support in OpenCode Ho
       )
       const goInfo = resolveOpenCodeNamespaceInfo(goDir)
       assert.equal(goInfo.isCodeProject, true)
-      assert.equal(goInfo.namespace, "micro-service")
+      assert.equal(goInfo.namespace, "user-micro-service")
 
       // 5. Maven pom.xml with <parent> trap
       const mavenDir = makeTempDir("memoreal-maven-")
@@ -549,6 +549,78 @@ describe("WS-1: Windows Backslash & Linux XDG_CONFIG_HOME Support in OpenCode Ho
       assert.equal(pyDeepInfo.isCodeProject, true)
       assert.equal(pyDeepInfo.namespace, sanitizeLogicalNamespace(basename(pyBaseDir)))
       assert.equal(pyDeepInfo.legacyNamespace, derivePathNamespace(pyBaseDir))
+    })
+
+    test("resolveOpenCodeNamespaceInfo regression: on-disk opencode worktrees, TOML/Zig/Swift traps, and non-code siblings", () => {
+      // A. On-disk <fakeHome>/.local/share/opencode/worktree/id1/wt1 following .git commondir back to <fakeHome>/Projects/kolivri-api
+      const fakeHome = makeTempDir("fake-home-")
+      const mainRepoDir = join(fakeHome, "Projects", "kolivri-api")
+      mkdirSync(mainRepoDir, { recursive: true })
+      writeFileSync(
+        join(mainRepoDir, "package.json"),
+        JSON.stringify({ name: "kolivri-api-service" }),
+        "utf8"
+      )
+      const mainGitDir = join(mainRepoDir, ".git")
+      const wtGitDir = join(mainGitDir, "worktrees", "wt1")
+      mkdirSync(wtGitDir, { recursive: true })
+      writeFileSync(join(wtGitDir, "commondir"), "../..\n", "utf8")
+
+      const opencodeWtDir = join(fakeHome, ".local", "share", "opencode", "worktree", "id1", "wt1")
+      mkdirSync(opencodeWtDir, { recursive: true })
+      writeFileSync(join(opencodeWtDir, ".git"), `gitdir: ${wtGitDir}\n`, "utf8")
+
+      const opencodeWtInfo = resolveOpenCodeNamespaceInfo(opencodeWtDir)
+      assert.equal(opencodeWtInfo.isCodeProject, true)
+      assert.equal(opencodeWtInfo.namespace, "kolivri-api-service")
+      assert.equal(opencodeWtInfo.legacyNamespace, derivePathNamespace(mainRepoDir))
+
+      // B. Cargo.toml with authors = ["Alice"] array field above name = "..."
+      const cargoTrapDir = makeTempDir("cargo-trap-")
+      writeFileSync(
+        join(cargoTrapDir, "Cargo.toml"),
+        '[package]\nauthors = ["Alice", "Bob"]\nname = "cargo-authors-trap"\nversion = "0.1.0"\n',
+        "utf8"
+      )
+      const cargoTrapInfo = resolveOpenCodeNamespaceInfo(cargoTrapDir)
+      assert.equal(cargoTrapInfo.isCodeProject, true)
+      assert.equal(cargoTrapInfo.namespace, "cargo-authors-trap")
+
+      // C. Zig build.zig.zon with .@"zig-core" and .dependencies trap
+      const zigDir = makeTempDir("zig-trap-")
+      writeFileSync(
+        join(zigDir, "build.zig.zon"),
+        `.{\n    .name = .@"zig-core",\n    .version = "0.11.0",\n    .dependencies = .{\n        .zap = .{\n            .url = "...",\n        },\n    },\n}\n`,
+        "utf8"
+      )
+      const zigInfo = resolveOpenCodeNamespaceInfo(zigDir)
+      assert.equal(zigInfo.isCodeProject, true)
+      assert.equal(zigInfo.namespace, "zig-core")
+
+      // D. Swift Package.swift with helper name: trap and comments
+      const swiftDir = makeTempDir("swift-trap-")
+      writeFileSync(
+        join(swiftDir, "Package.swift"),
+        `// swift-tools-version: 5.9\n/* Header comment with name: "fake" */\nimport PackageDescription\n\nlet package = Package(\n    name: "swift-network-kit",\n    products: [\n        .library(name: "helper", targets: ["helper"])\n    ]\n)\n`,
+        "utf8"
+      )
+      const swiftInfo = resolveOpenCodeNamespaceInfo(swiftDir)
+      assert.equal(swiftInfo.isCodeProject, true)
+      assert.equal(swiftInfo.namespace, "swift-network-kit")
+
+      // E. Non-code sibling <tmp>/workspace/scratch-notes and <tmp>/Projects/meeting-notes with CLAUDE.md in parent
+      const parentProjects = makeTempDir("custom-parent-projects-")
+      writeFileSync(join(parentProjects, "CLAUDE.md"), "# Guidelines for all projects\n", "utf8")
+      mkdirSync(join(parentProjects, ".claude"), { recursive: true })
+
+      const meetingNotes = join(parentProjects, "meeting-notes")
+      mkdirSync(meetingNotes, { recursive: true })
+      writeFileSync(join(meetingNotes, "notes.txt"), "Discussed architecture\n", "utf8")
+
+      const notesInfo = resolveOpenCodeNamespaceInfo(meetingNotes)
+      assert.equal(notesInfo.isCodeProject, false)
+      assert.equal(notesInfo.legacyNamespace, null)
+      assert.equal(notesInfo.namespace, derivePathNamespace(meetingNotes))
     })
 
     test("fetchSessionStartContext sends X-Memoreal-Legacy-Namespace, X-Memoreal-Client-Version: 1.1.0, and User-Agent", async () => {

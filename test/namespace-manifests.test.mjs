@@ -713,4 +713,105 @@ let package = Package(
     const opencodeWtPath = "/Users/alice/.local/share/opencode/worktree/my-app/wt-1234/src"
     assert.equal(deriveNamespaceCrossOs(opencodeWtPath), "-Users-alice")
   })
+
+  it("resolves on-disk OpenCode XDG worktrees back to main repo via commondir", () => {
+    const realTmp = fs.realpathSync(tmpBaseDir)
+    const fakeHome = path.join(realTmp, "fake-user-home")
+    const mainRepoDir = path.join(fakeHome, "Projects", "kolivri-api")
+    const mainGitDir = path.join(mainRepoDir, ".git")
+    const wtGitDir = path.join(mainGitDir, "worktrees", "wt1")
+    const wtWorkDir = path.join(fakeHome, ".local", "share", "opencode", "worktree", "id1", "wt1")
+    const wtSubDir = path.join(wtWorkDir, "src")
+
+    fs.mkdirSync(wtGitDir, { recursive: true })
+    fs.mkdirSync(wtSubDir, { recursive: true })
+
+    fs.writeFileSync(path.join(mainRepoDir, "package.json"), JSON.stringify({ name: "kolivri-api" }), "utf8")
+    fs.writeFileSync(path.join(mainGitDir, "config"), '[remote "origin"]\n  url = git@github.com:kolivri/kolivri-api.git\n', "utf8")
+
+    fs.writeFileSync(path.join(wtWorkDir, ".git"), `gitdir: ${wtGitDir}\n`, "utf8")
+    fs.writeFileSync(path.join(wtGitDir, "commondir"), "../..\n", "utf8")
+
+    const info = resolveProjectNamespaceInfo(wtSubDir)
+    assert.equal(info.canonicalRoot, mainRepoDir)
+    assert.equal(info.namespace, "kolivri-api")
+    assert.equal(info.isCodeProject, true)
+  })
+
+  it("extracts Cargo.toml and pyproject.toml with inline arrays above name", () => {
+    const dirCargo = path.join(tmpBaseDir, "cargo-inline-array")
+    fs.mkdirSync(dirCargo, { recursive: true })
+    const cargoToml = `
+[package]
+authors = ["Alice", "Bob"]
+keywords = ["billing", "api"]
+name = "kolivri-billing"
+version = "0.1.0"
+`
+    fs.writeFileSync(path.join(dirCargo, "Cargo.toml"), cargoToml, "utf8")
+    assert.equal(extractManifestProjectName(dirCargo), "kolivri-billing")
+
+    const dirPy = path.join(tmpBaseDir, "pyproject-inline-array")
+    fs.mkdirSync(dirPy, { recursive: true })
+    const pyToml = `
+[project]
+dynamic = ["version", "description"]
+authors = [{name = "Alice"}]
+name = "voice-agent"
+`
+    fs.writeFileSync(path.join(dirPy, "pyproject.toml"), pyToml, "utf8")
+    assert.equal(extractManifestProjectName(dirPy), "voice-agent")
+  })
+
+  it("handles non-code siblings and config-only folders vs real code directories with arbitrary custom parent names", () => {
+    const realTmp = fs.realpathSync(tmpBaseDir)
+    const wsDir = path.join(realTmp, "test-workspace")
+    const scratchNotes = path.join(wsDir, "scratch-notes")
+    const srcDir = path.join(wsDir, "src")
+    fs.mkdirSync(scratchNotes, { recursive: true })
+    fs.mkdirSync(srcDir, { recursive: true })
+    fs.writeFileSync(path.join(scratchNotes, "notes.txt"), "some notes\n", "utf8")
+    fs.writeFileSync(path.join(srcDir, "index.js"), "console.log(1)\n", "utf8")
+
+    const scratchInfo = resolveProjectNamespaceInfo(scratchNotes)
+    assert.equal(scratchInfo.isCodeProject, false)
+    assert.equal(scratchInfo.legacyNamespace, null)
+
+    const arbitraryHolder = path.join(realTmp, "any-folder-name-99")
+    const meetNotes = path.join(arbitraryHolder, "meeting-notes")
+    const claudeDir = path.join(meetNotes, ".claude")
+    fs.mkdirSync(claudeDir, { recursive: true })
+    fs.writeFileSync(path.join(meetNotes, "CLAUDE.md"), "# Guidelines\n", "utf8")
+    fs.writeFileSync(path.join(meetNotes, ".editorconfig"), "root = true\n", "utf8")
+    fs.writeFileSync(path.join(meetNotes, "agenda.txt"), "Meeting agenda\n", "utf8")
+
+    const meetInfo = resolveProjectNamespaceInfo(meetNotes)
+    assert.equal(meetInfo.isCodeProject, false)
+
+    const customHolder = path.join(realTmp, "stasarshanski-custom-holder")
+    const acmeDir = path.join(customHolder, "acme-firmware")
+    const acmeSub = path.join(acmeDir, "src", "drivers", "spi")
+    fs.mkdirSync(acmeSub, { recursive: true })
+    fs.writeFileSync(path.join(acmeDir, "Makefile"), "all:\n\tgcc main.c\n", "utf8")
+    fs.writeFileSync(path.join(acmeSub, "drv.c"), "void drv() {}\n", "utf8")
+
+    const acmeInfo = resolveProjectNamespaceInfo(acmeSub)
+    assert.equal(acmeInfo.canonicalRoot, acmeDir)
+    assert.equal(acmeInfo.namespace, "acme-firmware")
+    assert.equal(acmeInfo.isCodeProject, true)
+
+    const goDir = path.join(realTmp, "arbitrary-container-nested", "src", "my-c-tool")
+    fs.mkdirSync(goDir, { recursive: true })
+    fs.writeFileSync(path.join(goDir, "Makefile"), "all:\n", "utf8")
+    fs.writeFileSync(path.join(goDir, "main.c"), "int main() {}\n", "utf8")
+
+    const goInfo = resolveProjectNamespaceInfo(goDir)
+    assert.equal(goInfo.canonicalRoot, goDir)
+    assert.equal(goInfo.namespace, "my-c-tool")
+    assert.equal(goInfo.isCodeProject, true)
+
+    // Verify ZERO hardcoded CONTAINER_DIR_NAMES remain in bin/memoreal-ns.mjs
+    const srcMjs = readSmallText(path.resolve("bin/memoreal-ns.mjs"))
+    assert.equal(srcMjs.includes("CONTAINER_DIR_NAMES"), false)
+  })
 })

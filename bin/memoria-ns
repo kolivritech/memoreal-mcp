@@ -17,6 +17,7 @@ case "$P" in
     */.claude/worktrees/*) P="${P%%/.claude/worktrees/*}" ;;
     */.opencode/worktrees/*) P="${P%%/.opencode/worktrees/*}" ;;
     */.codex/worktrees/*) P="${P%%/.codex/worktrees/*}" ;;
+    */.cursor/worktrees/*) P="${P%%/.cursor/worktrees/*}" ;;
     */.local/share/opencode/worktree/*/*) P="${P%%/.local/share/opencode/worktree/*}" ;;
 esac
 case "$P" in

@@ -60,12 +60,14 @@ export function createMemorealMcpService(options = {}) {
 
   const getApiUrl = () => resolveEffectiveApiUrl('', getConfigOpts());
 
-  const explicitConfiguredNs = (
+  const rawConfiguredNs = (
     options.namespace ??
     env.MEMOREAL_NAMESPACE ??
     env.MEMORIA_NAMESPACE ??
     ''
   ).trim();
+  const explicitConfiguredNs =
+    rawConfiguredNs && rawConfiguredNs !== 'default' ? rawConfiguredNs : '';
   const cwdNsInfo = resolveProjectNamespaceInfo(
     options.projectDir || process.cwd(),
     explicitConfiguredNs || undefined,
@@ -192,11 +194,23 @@ export function createMemorealMcpService(options = {}) {
 
     if (name === 'bootstrap_project') {
       const apiKey = requireApiKey(args.apiKey);
+      const bDir = args.project_dir || args.path || options.projectDir || process.cwd();
+      const bNsInfo = resolveProjectNamespaceInfo(bDir, explicitConfiguredNs || undefined, env);
+      const rawBNs = typeof args.namespace === 'string' ? args.namespace.trim() : '';
+      const remapBootstrapNs =
+        args.namespace === undefined ||
+        rawBNs === '' ||
+        rawBNs === 'default' ||
+        (!explicitConfiguredNs &&
+          bNsInfo.isCodeProject &&
+          (rawBNs === bNsInfo.legacyNamespace ||
+            rawBNs === deriveNamespaceCrossOs(bDir) ||
+            sanitizeLogicalNamespace(rawBNs) === sanitizeLogicalNamespace(bNsInfo.legacyNamespace || '')));
       const res = await bootstrapProjectContext({
-        projectDir: args.project_dir || args.path || options.projectDir || process.cwd(),
+        projectDir: bDir,
         apiUrl: getApiUrl(),
         apiKey,
-        namespace: args.namespace !== undefined ? args.namespace : (explicitConfiguredNs || undefined),
+        namespace: remapBootstrapNs ? (explicitConfiguredNs || undefined) : rawBNs,
         fetchImpl,
         writeIdeRules: Boolean(args.write_ide_rules),
       });

@@ -125,7 +125,7 @@ export function extractGitRemoteSlug(commonGitDir) {
   const content = readSmallText(configPath)
   if (!content) return null
 
-  const remoteMatch = content.match(/\[remote\s+["']origin["']\]([\s\S]*?)(?:\[|$)/i)
+  const remoteMatch = content.match(/\[remote\s+["']origin["']\]([\s\S]*?)(?:\r?\n\s*\[|$)/i)
   if (!remoteMatch) return null
 
   const urlMatch = remoteMatch[1].match(/^\s*url\s*=\s*(.+)$/m)
@@ -159,10 +159,10 @@ export function extractManifestProjectName(rootDir) {
     if (j?.name && typeof j.name === "string") return j.name
   }
 
-  // 4. Cargo.toml: scoped to [package]
+  // 4. Cargo.toml: scoped to [package] line-anchored section
   const cargoText = readSmallText(path.join(rootDir, "Cargo.toml"))
   if (cargoText) {
-    const pkgSection = cargoText.match(/\[package\]([\s\S]*?)(?:\[|$)/)
+    const pkgSection = cargoText.match(/\[package\]([\s\S]*?)(?:\r?\n\s*\[|$)/)
     if (pkgSection) {
       const m = pkgSection[1].match(/^\s*name\s*=\s*["']([^"']+)["']/m)
       if (m) return m[1]
@@ -172,17 +172,17 @@ export function extractManifestProjectName(rootDir) {
   // 5. pyproject.toml: [project].name, [tool.poetry].name, [tool.flit.metadata].module
   const pyprojText = readSmallText(path.join(rootDir, "pyproject.toml"))
   if (pyprojText) {
-    const projSection = pyprojText.match(/\[project\]([\s\S]*?)(?:\[|$)/)
+    const projSection = pyprojText.match(/\[project\]([\s\S]*?)(?:\r?\n\s*\[|$)/)
     if (projSection) {
       const m = projSection[1].match(/^\s*name\s*=\s*["']([^"']+)["']/m)
       if (m) return m[1]
     }
-    const poetrySection = pyprojText.match(/\[tool\.poetry\]([\s\S]*?)(?:\[|$)/)
+    const poetrySection = pyprojText.match(/\[tool\.poetry\]([\s\S]*?)(?:\r?\n\s*\[|$)/)
     if (poetrySection) {
       const m = poetrySection[1].match(/^\s*name\s*=\s*["']([^"']+)["']/m)
       if (m) return m[1]
     }
-    const flitSection = pyprojText.match(/\[tool\.flit\.metadata\]([\s\S]*?)(?:\[|$)/)
+    const flitSection = pyprojText.match(/\[tool\.flit\.metadata\]([\s\S]*?)(?:\r?\n\s*\[|$)/)
     if (flitSection) {
       const m = flitSection[1].match(/^\s*(?:module|name)\s*=\s*["']([^"']+)["']/m)
       if (m) return m[1]
@@ -192,7 +192,7 @@ export function extractManifestProjectName(rootDir) {
   // 6. setup.cfg: [metadata].name
   const setupCfg = readSmallText(path.join(rootDir, "setup.cfg"))
   if (setupCfg) {
-    const meta = setupCfg.match(/\[metadata\]([\s\S]*?)(?:\[|$)/)
+    const meta = setupCfg.match(/\[metadata\]([\s\S]*?)(?:\r?\n\s*\[|$)/)
     if (meta) {
       const m = meta[1].match(/^\s*name\s*=\s*["']?([^"'#\r\n]+)["']?/m)
       if (m) return m[1].trim()
@@ -331,10 +331,13 @@ export function extractManifestProjectName(rootDir) {
     if (m) return m[1] || m[2]
   }
 
-  // 21. Package.swift: anchored Package(name:)
+  // 21. Package.swift: anchored Package(name:) with comments stripped
   const swiftPkg = readSmallText(path.join(rootDir, "Package.swift"))
   if (swiftPkg) {
-    const m = swiftPkg.match(/\bPackage\s*\(\s*name\s*:\s*["']([^"']+)["']/)
+    const stripped = swiftPkg
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/(^|[^\\:])\/\/.*$/gm, "$1")
+    const m = stripped.match(/\bPackage\s*\([\s\S]*?\bname\s*:\s*["']([^"']+)["']/)
     if (m) return m[1]
   }
 
@@ -571,7 +574,7 @@ function hasMonorepoWorkspaceMarker(dir) {
   return false
 }
 
-const ROOT_PROJECT_MARKERS = [
+const BUILD_ROOT_MARKERS = [
   "Makefile",
   "GNUmakefile",
   "BSDmakefile",
@@ -585,18 +588,10 @@ const ROOT_PROJECT_MARKERS = [
   "compose.yaml",
   "Vagrantfile",
   "Procfile",
-  "CLAUDE.md",
-  "AGENTS.md",
-  ".cursorrules",
-  ".windsurfrules",
-  ".editorconfig",
-  ".clang-format",
   "compile_commands.json",
-  ".cursor",
-  ".claude",
 ]
 
-const STANDARD_PROJECT_SUBDIRS = [
+const LAYOUT_SUBDIRS = new Set([
   "src",
   "lib",
   "include",
@@ -606,7 +601,10 @@ const STANDARD_PROJECT_SUBDIRS = [
   "app",
   "crates",
   "packages",
-]
+  "test",
+  "tests",
+  "bin",
+])
 
 const CODE_FILE_EXTENSIONS = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|rs|py|go|java|kt|kts|c|h|cc|cpp|hpp|cxx|cs|rb|php|swift|scala|dart|ex|exs|lua|sh|bash|zsh|sql|zig|nim|hs|ml|clj|r|jl|gleam|v|d|elm|proto|graphql)$/i
 
@@ -624,6 +622,61 @@ function getStopDirs() {
   return res
 }
 
+function hasBuildRootMarker(dir) {
+  for (const m of BUILD_ROOT_MARKERS) {
+    if (fs.existsSync(path.join(dir, m))) return true
+  }
+  return false
+}
+
+function hasChildLayoutDirWithFiles(dir) {
+  for (const sub of ["src", "lib", "include", "cmd", "internal"]) {
+    const subPath = path.join(dir, sub)
+    if (fs.existsSync(subPath)) {
+      try {
+        if (fs.readdirSync(subPath).length > 0) return true
+      } catch {}
+    }
+  }
+  return false
+}
+
+function findNearestCodeRoot(resolvedStart, stopDirs) {
+  // Step A: If resolvedStart itself has a BUILD_ROOT_MARKERS file OR has a child layout directory containing entries
+  if (hasBuildRootMarker(resolvedStart) || hasChildLayoutDirWithFiles(resolvedStart)) {
+    return resolvedStart
+  }
+
+  // Step B: Walk upward looking for BUILD_ROOT_MARKERS or exiting a LAYOUT_SUBDIRS chain
+  let curr = path.dirname(resolvedStart)
+  while (curr && curr !== path.dirname(curr) && !stopDirs.has(curr)) {
+    if (hasBuildRootMarker(curr)) {
+      return curr
+    }
+
+    const rel = path.relative(curr, resolvedStart)
+    const firstSeg = rel.split(path.sep)[0]
+    if (LAYOUT_SUBDIRS.has(firstSeg.toLowerCase())) {
+      const currBase = path.basename(curr).toLowerCase()
+      if (!LAYOUT_SUBDIRS.has(currBase)) {
+        return curr
+      }
+    }
+
+    curr = path.dirname(curr)
+  }
+
+  // Step C: If neither Step A nor Step B found a root, and resolvedStart itself contains source code files
+  try {
+    const entries = fs.readdirSync(resolvedStart)
+    if (entries.some((e) => CODE_FILE_EXTENSIONS.test(e))) {
+      return resolvedStart
+    }
+  } catch {}
+
+  return null
+}
+
 export function resolveCanonicalProjectRoot(startDir = process.cwd()) {
   if (!startDir) startDir = process.cwd()
   let p = String(startDir).replace(/\\/g, "/")
@@ -633,9 +686,9 @@ export function resolveCanonicalProjectRoot(startDir = process.cwd()) {
     .replace(/\/\.opencode\/worktrees(?:\/.*)?$/, "")
     .replace(/\/\.codex\/worktrees(?:\/.*)?$/, "")
     .replace(/\/\.cursor\/worktrees(?:\/.*)?$/, "")
-    .replace(/\/\.local\/share\/opencode\/worktree\/[^/]+\/[^/]+(?:\/.*)?$/, "")
 
   if (!fs.existsSync(p)) {
+    p = p.replace(/\/\.local\/share\/opencode\/worktree\/[^/]+\/[^/]+(?:\/.*)?$/, "")
     return {
       canonicalRoot: p,
       isCodeProject: false,
@@ -647,13 +700,22 @@ export function resolveCanonicalProjectRoot(startDir = process.cwd()) {
   const resolvedStart = path.resolve(p)
   const stopDirs = getStopDirs()
 
+  const normResolved = resolvedStart.replace(/\\/g, "/")
+  const opencodeWtMatch = normResolved.match(/^([\s\S]*?\/\.local\/share\/opencode\/worktree\/[^/]+)\/([^/]+)(?:\/.*)?$/)
+  if (opencodeWtMatch) {
+    const wtParent = path.resolve(opencodeWtMatch[1])
+    stopDirs.add(wtParent)
+    try {
+      stopDirs.add(fs.realpathSync(wtParent))
+    } catch {}
+  }
+
   let curr = resolvedStart
   let gitDir = null
   let commonGitDir = null
   let gitRoot = null
   let outermostMonorepoRoot = null
   let manifestAncestorRoot = null
-  let outermostCodeRoot = null
 
   while (true) {
     if (stopDirs.has(curr)) break
@@ -717,58 +779,32 @@ export function resolveCanonicalProjectRoot(startDir = process.cwd()) {
       manifestAncestorRoot = curr
     }
 
-    // 4. Check root project markers or standard project layout subdirectories
-    let hasRootMarker = false
-    for (const m of ROOT_PROJECT_MARKERS) {
-      if (fs.existsSync(path.join(curr, m))) {
-        hasRootMarker = true
-        break
-      }
-    }
-
-    let hasStandardSubdir = false
-    for (const s of STANDARD_PROJECT_SUBDIRS) {
-      const sub = path.join(curr, s)
-      if (fs.existsSync(sub)) {
-        try {
-          if (fs.lstatSync(sub).isDirectory()) {
-            hasStandardSubdir = true
-            break
-          }
-        } catch {}
-      }
-    }
-
-    let hasCodeFiles = false
-    try {
-      const entries = fs.readdirSync(curr)
-      hasCodeFiles = entries.some((e) => CODE_FILE_EXTENSIONS.test(e))
-    } catch {}
-
-    if (hasRootMarker || hasStandardSubdir || (curr === resolvedStart && hasCodeFiles)) {
-      outermostCodeRoot = curr
-    }
-
     const parent = path.dirname(curr)
     if (!parent || parent === curr) break
     curr = parent
   }
 
-  const canonicalRoot = outermostMonorepoRoot || gitRoot || manifestAncestorRoot || outermostCodeRoot || resolvedStart
-  let hasCodeMarkers = Boolean(outermostMonorepoRoot || gitRoot || manifestAncestorRoot || outermostCodeRoot)
-
-  if (!hasCodeMarkers && fs.existsSync(canonicalRoot)) {
-    try {
-      const entries = fs.readdirSync(canonicalRoot)
-      hasCodeMarkers = entries.some(
-        (e) => CODE_FILE_EXTENSIONS.test(e) || ["src", "lib"].includes(e)
-      )
-    } catch {}
+  // When gitRoot resolved via commondir outside ancestors, inspect gitRoot for monorepo roots
+  if (gitRoot && fs.existsSync(gitRoot)) {
+    let checkDir = gitRoot
+    while (true) {
+      if (stopDirs.has(checkDir)) break
+      if (hasMonorepoWorkspaceMarker(checkDir)) {
+        outermostMonorepoRoot = checkDir
+      }
+      const parent = path.dirname(checkDir)
+      if (!parent || parent === checkDir) break
+      checkDir = parent
+    }
   }
+
+  const nearestCodeRoot = findNearestCodeRoot(resolvedStart, stopDirs)
+  const canonicalRoot = outermostMonorepoRoot || gitRoot || manifestAncestorRoot || nearestCodeRoot || resolvedStart
+  const isCodeProject = Boolean(outermostMonorepoRoot || gitRoot || manifestAncestorRoot || nearestCodeRoot)
 
   return {
     canonicalRoot,
-    isCodeProject: hasCodeMarkers,
+    isCodeProject,
     gitDir,
     commonGitDir,
   }
@@ -779,7 +815,6 @@ export function resolveProjectNamespaceInfo(rawPath = process.cwd(), explicitNam
   const canonicalRoot = rootInfo.canonicalRoot
   const isCodeProject = rootInfo.isCodeProject
   const legacyNamespace = isCodeProject ? deriveNamespaceCrossOs(canonicalRoot) : null
-  const stopDirs = getStopDirs()
 
   // 1. Explicit namespace
   if (explicitNamespace && typeof explicitNamespace === "string" && explicitNamespace.trim()) {
@@ -862,38 +897,12 @@ export function resolveProjectNamespaceInfo(rawPath = process.cwd(), explicitNam
     }
   }
 
-  // 6. Directory basename when code markers exist
+  // 6. Directory basename directly as namespace
   if (isCodeProject && fs.existsSync(canonicalRoot)) {
     const baseSlug = sanitizeLogicalNamespace(path.basename(canonicalRoot))
-    let finalSlug = baseSlug
-
-    if (GENERIC_MANIFEST_NAMES.has(baseSlug)) {
-      const parentDir = path.dirname(canonicalRoot)
-      if (!stopDirs.has(parentDir)) {
-        const parentSlug = sanitizeLogicalNamespace(path.basename(parentDir))
-        const parentIgnore = new Set([
-          "users",
-          "home",
-          "projects",
-          "repos",
-          "code",
-          "work",
-          "workspace",
-          "src",
-          "tmp",
-          "var",
-          "opt",
-          ...GENERIC_MANIFEST_NAMES,
-        ])
-        if (parentSlug && !parentIgnore.has(parentSlug)) {
-          finalSlug = `${parentSlug}-${baseSlug}`
-        }
-      }
-    }
-
-    if (finalSlug) {
+    if (baseSlug) {
       return {
-        namespace: finalSlug,
+        namespace: baseSlug,
         legacyNamespace,
         isCodeProject: true,
         canonicalRoot,
