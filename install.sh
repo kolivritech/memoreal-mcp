@@ -8,7 +8,7 @@ CONFIG_ENV="$MEMOREAL_DIR/config.env"
 LEGACY_CONFIG_ENV="$MEMORIA_DIR/config.env"
 SETTINGS_JSON="$HOME/.claude/settings.json"
 COMMANDS_DIR="$HOME/.claude/commands"
-OPENCODE_DIR="$HOME/.config/opencode"
+OPENCODE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 OPENCODE_JSON="$OPENCODE_DIR/opencode.json"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -26,8 +26,8 @@ for cfg in "$CONFIG_ENV" "$LEGACY_CONFIG_ENV"; do
   fi
 done
 
-# Memoreal Cloud MCP and HTTP API endpoints (defaulting to https://memoria.kolivri.com until DNS transition):
-MEMOREAL_URL="${MEMOREAL_URL:-${MEMORIA_URL:-https://memoria.kolivri.com/v1/mcp}}"
+# Memoreal Cloud MCP and HTTP API endpoints:
+MEMOREAL_URL="${MEMOREAL_URL:-${MEMORIA_URL:-https://memoreal.kolivri.com/v1/mcp}}"
 DEFAULT_API_URL="${MEMOREAL_URL%/v1/mcp}"
 DEFAULT_API_URL="${DEFAULT_API_URL%/}"
 MEMOREAL_API_URL="${MEMOREAL_API_URL:-${MEMORIA_API_URL:-${EXISTING_API_URL:-$DEFAULT_API_URL}}}"
@@ -97,7 +97,7 @@ if [ -f "$BIN_DIR/memoreal-mcp" ]; then
   rm -f "$BIN_DIR/memoreal-mcp"
 fi
 
-# --- Install memoreal-ns and memoria-ns helpers ---
+# --- Install memoreal-ns, memoria-ns, and hook helpers ---
 if [ -f "$SCRIPT_DIR/bin/memoreal-ns" ]; then
   cp "$SCRIPT_DIR/bin/memoreal-ns" "$BIN_DIR/memoreal-ns"
   chmod +x "$BIN_DIR/memoreal-ns"
@@ -105,6 +105,17 @@ fi
 if [ -f "$SCRIPT_DIR/bin/memoria-ns" ]; then
   cp "$SCRIPT_DIR/bin/memoria-ns" "$BIN_DIR/memoria-ns"
   chmod +x "$BIN_DIR/memoria-ns"
+fi
+if [ -f "$SCRIPT_DIR/bin/memoreal-ns.mjs" ]; then
+  cp "$SCRIPT_DIR/bin/memoreal-ns.mjs" "$BIN_DIR/memoreal-ns.mjs"
+  chmod +x "$BIN_DIR/memoreal-ns.mjs" 2>/dev/null || true
+fi
+if [ -f "$SCRIPT_DIR/bin/memoreal-ns.cmd" ]; then
+  cp "$SCRIPT_DIR/bin/memoreal-ns.cmd" "$BIN_DIR/memoreal-ns.cmd"
+fi
+if [ -f "$SCRIPT_DIR/bin/memoreal-hook.mjs" ]; then
+  cp "$SCRIPT_DIR/bin/memoreal-hook.mjs" "$BIN_DIR/memoreal-hook.mjs"
+  chmod +x "$BIN_DIR/memoreal-hook.mjs" 2>/dev/null || true
 fi
 
 # --- Register MCP server (HTTP transport, shared across all Claude Code sessions) ---

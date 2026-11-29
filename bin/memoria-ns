@@ -1,17 +1,22 @@
 #!/bin/sh
 # Backward-compatible alias for memoreal-ns.
 # Derive Memoreal namespace from the current working directory.
-# Strips a /.claude/worktrees/... suffix so worktrees (and submodule worktrees
-# nested under them) share the parent project's namespace.
+# Strips worktree suffixes (.worktrees, .claude/worktrees, .opencode/worktrees, .codex/worktrees)
+# so worktrees (and submodule worktrees nested under them) share the parent project's namespace.
 # Usage: NS=$(memoria-ns)
 DIR="$(dirname "$0")"
 if [ -x "$DIR/memoreal-ns" ]; then
     exec "$DIR/memoreal-ns" "$@"
 fi
-P="${1:-$PWD}"
+P=$(printf '%s' "${1:-$PWD}" | tr '\\' '/')
 case "$P" in
     */.worktrees/*) P="${P%%/.worktrees/*}" ;;
     */.claude/worktrees/*) P="${P%%/.claude/worktrees/*}" ;;
     */.opencode/worktrees/*) P="${P%%/.opencode/worktrees/*}" ;;
+    */.codex/worktrees/*) P="${P%%/.codex/worktrees/*}" ;;
 esac
-printf '%s' "$P" | tr '/' '-'
+case "$P" in
+    ?*/) P=$(printf '%s' "$P" | sed 's|/*$||') ;;
+esac
+printf '%s' "$P" | sed -e 's|^\([A-Za-z]\):/*|\1-|' -e 's|[:/]|-|g'
+

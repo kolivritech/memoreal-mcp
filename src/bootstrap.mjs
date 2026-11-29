@@ -103,6 +103,7 @@ const SKIP_DIRS = new Set([
   '.opencode',
   '.cursor',
   '.vscode',
+  '.codex',
   '.next',
   '.turbo',
   'coverage',
@@ -304,7 +305,8 @@ function stripWorktreeSuffix(p) {
   return p
     .replace(/\/\.worktrees(\/.*)?$/, '')
     .replace(/\/\.claude\/worktrees(\/.*)?$/, '')
-    .replace(/\/\.opencode\/worktrees(\/.*)?$/, '');
+    .replace(/\/\.opencode\/worktrees(\/.*)?$/, '')
+    .replace(/\/\.codex\/worktrees(\/.*)?$/, '');
 }
 
 function resolveGitRoot(targetDir) {
@@ -325,17 +327,23 @@ export function deriveProjectNamespace(projectDir, explicitNamespace) {
     let ns = explicitNamespace.trim();
     ns = stripWorktreeSuffix(ns.replace(/\\/g, '/'));
     ns = ns.replace(/^org:+/, '');
-    return ns.replace(/\//g, '-');
+    if (ns.length > 1 && !/^[a-zA-Z]:\/$/.test(ns)) ns = ns.replace(/\/+$/, '');
+    if (/^[a-zA-Z]:/.test(ns)) ns = ns.replace(/^([a-zA-Z]):\/*/, '$1-');
+    return ns.replace(/:\//g, '-').replace(/:/g, '-').replace(/\//g, '-');
   }
 
-  const rawDir = projectDir ? path.resolve(projectDir) : process.cwd();
+  const rawDir = projectDir
+    ? (typeof projectDir === 'string' && /^[a-zA-Z]:[\\/]/.test(projectDir) ? projectDir : path.resolve(projectDir))
+    : process.cwd();
   const gitRoot = resolveGitRoot(rawDir);
   let p = stripWorktreeSuffix(rawDir.replace(/\\/g, '/'));
   if (gitRoot && gitRoot !== rawDir) {
     const strippedGitRoot = stripWorktreeSuffix(gitRoot.replace(/\\/g, '/'));
     p = strippedGitRoot || p;
   }
-  p = p.replace(/\//g, '-');
+  if (p.length > 1 && !/^[a-zA-Z]:\/$/.test(p)) p = p.replace(/\/+$/, '');
+  if (/^[a-zA-Z]:/.test(p)) p = p.replace(/^([a-zA-Z]):\/*/, '$1-');
+  p = p.replace(/:\//g, '-').replace(/:/g, '-').replace(/\//g, '-');
   p = p.replace(/^org:+/, '');
   return p;
 }
@@ -347,11 +355,35 @@ export function hasProjectMarkers(projectDir) {
       return true;
     }
   }
+  if (
+    fs.existsSync(path.join(projectDir, '.claude', 'CLAUDE.md')) ||
+    fs.existsSync(path.join(projectDir, '.claude', 'claude.md'))
+  ) {
+    return true;
+  }
   try {
     const topEntries = fs.readdirSync(projectDir, { withFileTypes: true });
     for (const entry of topEntries) {
-      if (entry.isFile() && (entry.name.endsWith('.csproj') || entry.name.endsWith('.sln'))) {
-        return true;
+      if (entry.isFile()) {
+        const lower = entry.name.toLowerCase();
+        if (
+          lower === 'claude.md' ||
+          lower === 'agents.md' ||
+          lower === 'readme.md' ||
+          lower.endsWith('.csproj') ||
+          lower.endsWith('.sln')
+        ) {
+          return true;
+        }
+      } else if (entry.isDirectory() && entry.name.toLowerCase() === '.claude') {
+        try {
+          const claudeEntries = fs.readdirSync(path.join(projectDir, entry.name), { withFileTypes: true });
+          for (const cEntry of claudeEntries) {
+            if (cEntry.isFile() && cEntry.name.toLowerCase() === 'claude.md') {
+              return true;
+            }
+          }
+        } catch {}
       }
     }
   } catch {}
@@ -1464,14 +1496,110 @@ export async function bootstrapProjectContext({
   }
 
   // 1. Import markdown documentation & rules
-  const docFiles = ['CLAUDE.md', 'AGENTS.md', '.cursorrules', '.windsurfrules', 'README.md'];
-  const importedDocs = [];
+  const knownDocNames = new Set([
+    'claude.md',
+    'claude.local.md',
+    'agents.md',
+    'readme.md',
+    '.cursorrules',
+    '.windsurfrules',
+  ]);
 
-  for (const docFile of docFiles) {
+  const candidateDocs = [];
+  try {
+    const topEntries = fs.readdirSync(targetDir, { withFileTypes: true });
+    for (const entry of topEntries) {
+      if (entry.isFile() && knownDocNames.has(entry.name.toLowerCase())) {
+        candidateDocs.push(entry.name);
+      }
+    }
+  } catch {}
+
+  try {
+    const claudeDir = path.join(targetDir, '.claude');
+    if (fs.existsSync(claudeDir)) {
+      const claudeEntries = fs.readdirSync(claudeDir, { withFileTypes: true });
+      for (const entry of claudeEntries) {
+        if (entry.isFile() && (entry.name.toLowerCase() === 'claude.md' || entry.name.toLowerCase() === 'claude.local.md')) {
+          candidateDocs.push(path.join('.claude', entry.name).replace(/\\/g, '/'));
+        }
+      }
+    }
+  } catch {}
+
+  if (candidateDocs.length === 0) {
+    const fallbackList = ['CLAUDE.md', 'AGENTS.md', '.cursorrules', '.windsurfrules', 'README.md', path.join('.claude', 'CLAUDE.md')];
+    for (const fb of fallbackList) {
+      if (fs.existsSync(path.join(targetDir, fb))) {
+        candidateDocs.push(fb.replace(/\\/g, '/'));
+      }
+    }
+  }
+
+  function docPriority(name) {
+    const base = path.basename(name).toLowerCase();
+    const isNested = name.startsWith('.claude');
+    if (base === 'claude.md') return isNested ? 2 : 1;
+    if (base === 'claude.local.md') return isNested ? 4 : 3;
+    if (base === 'agents.md') return 5;
+    if (base === '.cursorrules') return 6;
+    if (base === '.windsurfrules') return 7;
+    if (base === 'readme.md') return 8;
+    return 9;
+  }
+  candidateDocs.sort((a, b) => docPriority(a) - docPriority(b));
+
+  const seenRealPaths = new Set();
+  const seenInodes = new Set();
+  const validDocs = [];
+
+  for (const docFile of candidateDocs) {
     const fullDocPath = path.join(targetDir, docFile);
     if (!fs.existsSync(fullDocPath)) continue;
 
-    const content = readBoundedFile(fullDocPath);
+    let st;
+    try {
+      st = fs.statSync(fullDocPath);
+      if (!st.isFile()) continue;
+    } catch {
+      continue;
+    }
+
+    let realKey;
+    try {
+      realKey = fs.realpathSync.native ? fs.realpathSync.native(fullDocPath) : fs.realpathSync(fullDocPath);
+    } catch {
+      try {
+        realKey = fs.realpathSync(fullDocPath);
+      } catch {
+        realKey = path.resolve(fullDocPath).toLowerCase();
+      }
+    }
+
+    const normalizedKey = (process.platform === 'win32' || process.platform === 'darwin')
+      ? realKey.toLowerCase()
+      : realKey;
+
+    if (seenRealPaths.has(normalizedKey)) {
+      continue;
+    }
+
+    if (st.ino && st.dev) {
+      const inodeKey = `${st.dev}:${st.ino}`;
+      if (seenInodes.has(inodeKey)) {
+        continue;
+      }
+      seenInodes.add(inodeKey);
+    }
+
+    seenRealPaths.add(normalizedKey);
+    validDocs.push({ docFile: docFile.replace(/\\/g, '/'), fullDocPath });
+  }
+
+  const importedDocs = [];
+
+  for (const doc of validDocs) {
+    const content = readBoundedFile(doc.fullDocPath);
     if (!content || !content.trim()) continue;
 
     try {
@@ -1485,7 +1613,7 @@ export async function bootstrapProjectContext({
         }),
       });
       if (resp && resp.ok) {
-        importedDocs.push(docFile);
+        importedDocs.push(doc.docFile);
       }
     } catch {
       // Do not push on HTTP error or network failure
