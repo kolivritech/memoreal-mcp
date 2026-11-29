@@ -608,8 +608,9 @@ const LAYOUT_SUBDIRS = new Set([
 
 const CODE_FILE_EXTENSIONS = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|rs|py|go|java|kt|kts|c|h|cc|cpp|hpp|cxx|cs|rb|php|swift|scala|dart|ex|exs|lua|sh|bash|zsh|sql|zig|nim|hs|ml|clj|r|jl|gleam|v|d|elm|proto|graphql)$/i
 
-function getStopDirs() {
-  const dirs = [os.homedir(), os.tmpdir(), "/tmp", "/var/tmp", "/private/tmp"]
+function getStopDirs(env = process.env) {
+  const home = env?.MEMOREAL_HOME || env?.HOME || env?.USERPROFILE || os.homedir()
+  const dirs = [home, os.homedir(), os.tmpdir(), "/tmp", "/var/tmp", "/private/tmp"]
   const res = new Set()
   for (const d of dirs) {
     if (!d) continue
@@ -677,7 +678,7 @@ function findNearestCodeRoot(resolvedStart, stopDirs) {
   return null
 }
 
-export function resolveCanonicalProjectRoot(startDir = process.cwd()) {
+export function resolveCanonicalProjectRoot(startDir = process.cwd(), env = process.env) {
   if (!startDir) startDir = process.cwd()
   let p = String(startDir).replace(/\\/g, "/")
   p = p
@@ -698,7 +699,7 @@ export function resolveCanonicalProjectRoot(startDir = process.cwd()) {
   }
 
   const resolvedStart = path.resolve(p)
-  const stopDirs = getStopDirs()
+  const stopDirs = getStopDirs(env)
 
   const normResolved = resolvedStart.replace(/\\/g, "/")
   const opencodeWtMatch = normResolved.match(/^([\s\S]*?\/\.local\/share\/opencode\/worktree\/[^/]+)\/([^/]+)(?:\/.*)?$/)
@@ -811,7 +812,7 @@ export function resolveCanonicalProjectRoot(startDir = process.cwd()) {
 }
 
 export function resolveProjectNamespaceInfo(rawPath = process.cwd(), explicitNamespace, env = process.env) {
-  const rootInfo = resolveCanonicalProjectRoot(rawPath)
+  const rootInfo = resolveCanonicalProjectRoot(rawPath, env)
   const canonicalRoot = rootInfo.canonicalRoot
   const isCodeProject = rootInfo.isCodeProject
   const legacyNamespace = isCodeProject ? deriveNamespaceCrossOs(canonicalRoot) : null
@@ -830,19 +831,24 @@ export function resolveProjectNamespaceInfo(rawPath = process.cwd(), explicitNam
   }
 
   // 2. .memoreal-namespace or .memoria-namespace file
-  if (fs.existsSync(canonicalRoot)) {
-    for (const dotName of [".memoreal-namespace", ".memoria-namespace"]) {
-      const dotFile = path.join(canonicalRoot, dotName)
-      const dotContent = readSmallText(dotFile).trim()
-      if (dotContent) {
-        const ns = sanitizeLogicalNamespace(dotContent)
-        return {
-          namespace: ns,
-          legacyNamespace: isCodeProject ? legacyNamespace : null,
-          isCodeProject,
-          canonicalRoot,
-          source: "file",
-          clientVersion: MEMOREAL_CLIENT_VERSION,
+  for (const checkDir of [canonicalRoot, rawPath]) {
+    if (checkDir && fs.existsSync(checkDir)) {
+      for (const dotName of [".memoreal-namespace", ".memoria-namespace"]) {
+        const dotFile = path.join(checkDir, dotName)
+        const dotContent = readSmallText(dotFile).trim()
+        if (dotContent) {
+          const cleanContent = dotContent.replace(/^(?:[:/]*org:)+/i, "").trim()
+          const ns = sanitizeLogicalNamespace(cleanContent)
+          if (ns) {
+            return {
+              namespace: ns,
+              legacyNamespace: isCodeProject ? legacyNamespace : null,
+              isCodeProject: isCodeProject ? true : false,
+              canonicalRoot,
+              source: "file",
+              clientVersion: MEMOREAL_CLIENT_VERSION,
+            }
+          }
         }
       }
     }
@@ -935,9 +941,5 @@ if (isDirectRun) {
   const isJson = args.includes("--json")
   const pathArg = args.find((a) => a !== "--json") || process.cwd()
   const info = resolveProjectNamespaceInfo(pathArg)
-  if (isJson) {
-    process.stdout.write(JSON.stringify(info, null, 2) + "\n")
-  } else {
-    process.stdout.write(info.namespace)
-  }
+  process.stdout.write(isJson ? JSON.stringify(info) : info.namespace)
 }

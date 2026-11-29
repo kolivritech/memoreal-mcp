@@ -19,6 +19,7 @@
     "agents/",
     "assets/",
     ".cursor-plugin/",
+    ".claude-plugin/",
     ".mcp.json",
     "CLAUDE.md",
     "README.md",

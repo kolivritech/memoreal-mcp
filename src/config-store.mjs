@@ -1228,6 +1228,10 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
       const opencodePluginDest = path.join(opDir, 'plugins', 'memoreal-hooks.js');
       copyFileWithBak(opencodePluginSrc, opencodePluginDest, 0o644);
 
+      const opencodeBinSrc = path.join(PACKAGE_ROOT, 'bin', 'memoreal-ns.mjs');
+      const opencodeBinDest = path.join(opDir, 'bin', 'memoreal-ns.mjs');
+      copyFileWithBak(opencodeBinSrc, opencodeBinDest, 0o755);
+
       const skillsSrc = path.join(PACKAGE_ROOT, 'skills');
       const opencodeSkillsDest = path.join(opDir, 'skills');
       copyDirectoryRecursiveWithBak(skillsSrc, opencodeSkillsDest);

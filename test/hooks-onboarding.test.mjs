@@ -415,7 +415,11 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
       assert.match(res.stdout, /\[memoreal-session-start\] Memoreal Cloud is not yet connected\./)
       assert.match(res.stdout, /Drive the 3-Click Interactive In-Chat Wizard/)
       assert.match(res.stdout, /Step 1: Present choice card "Connect in 1 Click via Google \/ Browser \(Recommended\)"/)
-      assert.match(res.stdout, /Step 2: Call connect_account\(\{ action: "start" \}\)/)
+      assert.match(res.stdout, /Step 2: Call connect_account\(\{ action: "start", tool: "claude-code", client_name: "Claude Code" \}\)/)
+      assert.match(res.stdout, /tool: "claude-code"/)
+      assert.match(res.stdout, /client_name: "Claude Code"/)
+      assert.match(res.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?tool=claude-code/)
+      assert.match(res.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?code=XXXX-YYYY/)
       assert.match(res.stdout, /Step 3: Once connected, present choice card "Yes — Index repo now \(Recommended\)"/)
       assert.match(res.stdout, /Never ask the user to paste a raw API key into chat\./)
       assert.doesNotMatch(res.stdout, /build_context/)
@@ -597,6 +601,7 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
           ...process.env,
           MEMOREAL_HOME: emptyHome,
           MEMOREAL_API_KEY: "mem_dev_valid_authenticated_key_123",
+          MEMOREAL_API_URL: "http://127.0.0.1:1",
         }
 
       // 1. SessionStart
@@ -1220,6 +1225,10 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
       assert.match(unregRes.stdout, /Drive the 3-Click Interactive In-Chat Wizard/)
       assert.match(unregRes.stdout, /Step 1: Present choice card/)
       assert.match(unregRes.stdout, /Step 2: Call connect_account/)
+      assert.match(unregRes.stdout, /tool: "claude-code"/)
+      assert.match(unregRes.stdout, /client_name: "Claude Code"/)
+      assert.match(unregRes.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?tool=claude-code/)
+      assert.match(unregRes.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?code=XXXX-YYYY/)
       assert.match(unregRes.stdout, /Step 3: Once connected/)
       assert.doesNotMatch(unregRes.stdout, /build_context/)
 
@@ -1289,6 +1298,7 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
         ...process.env,
         MEMOREAL_HOME: tempHome,
         MEMOREAL_API_KEY: "mem_dev_real_authenticated_key_456",
+        MEMOREAL_API_URL: "http://127.0.0.1:1",
       }
 
       // 1. SessionStart
@@ -1488,6 +1498,410 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
       assert.equal(nodeRes.status, 0)
       assert.equal(nodeRes.stderr, "")
       assert.match(nodeRes.stdout, /\[memoreal-encode-plan\] Plan file written: prd\/001\.md/)
+    })
+  })
+
+  describe("WS-2: HTTP 401 Recovery, MEMOREAL_FORCE_UNREGISTERED & Migration Headers", () => {
+    const hookScriptPath = path.resolve("bin/memoreal-hook.mjs")
+    const hooksJsonPath = path.resolve("hooks/hooks.json")
+    const hooksData = JSON.parse(fs.readFileSync(hooksJsonPath, "utf8"))
+
+    function spawnAsync(file, args, env) {
+      return new Promise((resolve, reject) => {
+        const child = cp.spawn(file, args, {
+          env,
+          stdio: ["ignore", "pipe", "pipe"],
+        })
+        let stdout = ""
+        let stderr = ""
+        child.stdout.on("data", (d) => {
+          stdout += d
+        })
+        child.stderr.on("data", (d) => {
+          stderr += d
+        })
+        child.on("error", reject)
+        child.on("close", (code) => {
+          resolve({ status: code, stdout, stderr })
+        })
+      })
+    }
+
+    test("bin/memoreal-hook.mjs SessionStart: HTTP 401 on /v1/health emits [memoreal-setup-wizard]", async () => {
+      const server = http.createServer((req, res) => {
+        if (req.url === "/v1/health") {
+          res.writeHead(401, { "Content-Type": "application/json", Connection: "close" })
+          res.end(JSON.stringify({ error: "Unauthorized" }))
+          return
+        }
+        res.writeHead(404, { Connection: "close" })
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+      const localApiUrl = `http://127.0.0.1:${port}`
+
+      try {
+        const res = await spawnAsync(process.execPath, [hookScriptPath, "SessionStart"], {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_KEY: "mem_dev_auth_test_key",
+          MEMOREAL_API_URL: localApiUrl,
+          no_proxy: "*",
+          NO_PROXY: "*",
+        })
+
+        assert.equal(res.status, 0)
+        assert.equal(res.stderr, "")
+        assert.match(res.stdout, /\[memoreal-setup-wizard\]/)
+        assert.match(res.stdout, /\[memoreal-session-start\] Memoreal Cloud is not yet connected\./)
+        assert.doesNotMatch(res.stdout, /build_context/)
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+
+    test("bin/memoreal-hook.mjs SessionStart: HTTP 401 on /v1/memories/context emits [memoreal-setup-wizard]", async () => {
+      const server = http.createServer((req, res) => {
+        if (req.url === "/v1/health") {
+          const payload = JSON.stringify({ status: "ok" })
+          res.writeHead(200, {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(payload),
+            Connection: "close",
+          })
+          res.end(payload)
+          return
+        }
+        if (req.url === "/v1/memories/context") {
+          res.writeHead(401, { "Content-Type": "application/json", Connection: "close" })
+          res.end(JSON.stringify({ error: "Unauthorized" }))
+          return
+        }
+        res.writeHead(404, { Connection: "close" })
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+      const localApiUrl = `http://127.0.0.1:${port}`
+
+      try {
+        const res = await spawnAsync(process.execPath, [hookScriptPath, "SessionStart"], {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_KEY: "mem_dev_auth_test_key",
+          MEMOREAL_API_URL: localApiUrl,
+          no_proxy: "*",
+          NO_PROXY: "*",
+        })
+
+        assert.equal(res.status, 0)
+        assert.equal(res.stderr, "")
+        assert.match(res.stdout, /\[memoreal-setup-wizard\]/)
+        assert.match(res.stdout, /\[memoreal-session-start\] Memoreal Cloud is not yet connected\./)
+        assert.doesNotMatch(res.stdout, /build_context/)
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+
+    test("hooks.json SessionStart: HTTP 401 on /v1/health emits [memoreal-setup-wizard]", async () => {
+      const server = http.createServer((req, res) => {
+        if (req.url === "/v1/health") {
+          res.writeHead(401, { "Content-Type": "application/json", Connection: "close" })
+          res.end(JSON.stringify({ error: "Unauthorized" }))
+          return
+        }
+        res.writeHead(404, { Connection: "close" })
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+      const localApiUrl = `http://127.0.0.1:${port}`
+
+      try {
+        const cmd = hooksData.hooks.SessionStart[0].hooks[0].command
+        const res = await spawnAsync("sh", ["-c", cmd], {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_KEY: "mem_dev_auth_test_key",
+          MEMOREAL_API_URL: localApiUrl,
+          no_proxy: "*",
+          NO_PROXY: "*",
+        })
+
+        assert.equal(res.status, 0)
+        assert.equal(res.stderr, "")
+        assert.match(res.stdout, /\[memoreal-setup-wizard\]/)
+        assert.match(res.stdout, /\[memoreal-session-start\] Memoreal Cloud is not yet connected\./)
+        assert.doesNotMatch(res.stdout, /build_context/)
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+
+    test("hooks.json SessionStart: HTTP 401 on /v1/memories/context emits [memoreal-setup-wizard]", async () => {
+      const server = http.createServer((req, res) => {
+        if (req.url === "/v1/health") {
+          const payload = JSON.stringify({ status: "ok" })
+          res.writeHead(200, {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(payload),
+            Connection: "close",
+          })
+          res.end(payload)
+          return
+        }
+        if (req.url === "/v1/memories/context") {
+          res.writeHead(401, { "Content-Type": "application/json", Connection: "close" })
+          res.end(JSON.stringify({ error: "Unauthorized" }))
+          return
+        }
+        res.writeHead(404, { Connection: "close" })
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+      const localApiUrl = `http://127.0.0.1:${port}`
+
+      try {
+        const cmd = hooksData.hooks.SessionStart[0].hooks[0].command
+        const res = await spawnAsync("sh", ["-c", cmd], {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_KEY: "mem_dev_auth_test_key",
+          MEMOREAL_API_URL: localApiUrl,
+          no_proxy: "*",
+          NO_PROXY: "*",
+        })
+
+        assert.equal(res.status, 0)
+        assert.equal(res.stderr, "")
+        assert.match(res.stdout, /\[memoreal-setup-wizard\]/)
+        assert.match(res.stdout, /\[memoreal-session-start\] Memoreal Cloud is not yet connected\./)
+        assert.doesNotMatch(res.stdout, /build_context/)
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+
+    test("hooks.json SessionStart: sends X-Memoreal-Client-Version: 1.1.0 header", async () => {
+      let recordedHeaders = null
+      const server = http.createServer((req, res) => {
+        if (req.url === "/v1/health") {
+          const payload = JSON.stringify({ status: "ok" })
+          res.writeHead(200, {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(payload),
+            Connection: "close",
+          })
+          res.end(payload)
+          return
+        }
+        if (req.url === "/v1/memories/context") {
+          recordedHeaders = req.headers
+          const resp = "mock context"
+          res.writeHead(200, {
+            "Content-Type": "text/plain",
+            "Content-Length": Buffer.byteLength(resp),
+            Connection: "close",
+          })
+          res.end(resp)
+          return
+        }
+        res.writeHead(404, { Connection: "close" })
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+      const localApiUrl = `http://127.0.0.1:${port}`
+
+      try {
+        const cmd = hooksData.hooks.SessionStart[0].hooks[0].command
+        const res = await spawnAsync("sh", ["-c", cmd], {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_KEY: "mem_dev_auth_test_key",
+          MEMOREAL_API_URL: localApiUrl,
+          no_proxy: "*",
+          NO_PROXY: "*",
+        })
+
+        assert.equal(res.status, 0)
+        assert.equal(res.stderr, "")
+        assert.ok(recordedHeaders, "Server should have received POST /v1/memories/context")
+        assert.equal(recordedHeaders["x-memoreal-client-version"], "1.1.0")
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+
+    test("MEMOREAL_FORCE_UNREGISTERED=1: bin/memoreal-hook.mjs emits wizard on SessionStart and silences all secondary hooks", () => {
+      for (const envFlag of ["MEMOREAL_FORCE_UNREGISTERED", "MEMORIA_FORCE_UNREGISTERED"]) {
+        const forceEnv = {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_KEY: "mem_dev_valid_key_should_be_ignored",
+          [envFlag]: "1",
+        }
+
+        // SessionStart
+        const startRes = cp.spawnSync(process.execPath, [hookScriptPath, "SessionStart"], {
+          env: forceEnv,
+          encoding: "utf8",
+        })
+        assert.equal(startRes.status, 0)
+        assert.equal(startRes.stderr, "")
+        assert.match(startRes.stdout, /\[memoreal-setup-wizard\]/)
+        assert.match(startRes.stdout, /\[memoreal-session-start\] Memoreal Cloud is not yet connected\./)
+        assert.doesNotMatch(startRes.stdout, /build_context/)
+
+        // Secondary hooks
+        const secondary = [
+          { args: ["PreCompact"] },
+          { args: ["PostCompact"] },
+          { args: ["UserPromptSubmit"], stdin: JSON.stringify({ prompt: "no, stop that is completely wrong" }) },
+          { args: ["PostToolUse", "TaskCreate"] },
+          { args: ["PostToolUse", "Write"], stdin: JSON.stringify({ tool_input: { file_path: "src/file.ts" } }) },
+          { args: ["PostToolUse", "Edit"], stdin: JSON.stringify({ tool_input: { file_path: "src/file.ts" } }) },
+          { args: ["PostToolUse", "Read"], stdin: JSON.stringify({ tool_input: { file_path: "README.md" } }) },
+          { args: ["TaskCompleted"] },
+          { args: ["Stop"] },
+        ]
+
+        for (const { args, stdin } of secondary) {
+          const res = cp.spawnSync(process.execPath, [hookScriptPath, ...args], {
+            input: stdin || "",
+            env: forceEnv,
+            encoding: "utf8",
+          })
+          assert.equal(res.status, 0)
+          assert.equal(res.stderr, "")
+          assert.equal(res.stdout, "", `bin/memoreal-hook.mjs ${args.join(" ")} must be silent when ${envFlag}=1`)
+        }
+      }
+    })
+
+    test("MEMOREAL_FORCE_UNREGISTERED=1: hooks/hooks.json emits wizard on SessionStart and silences all secondary hooks", () => {
+      for (const envFlag of ["MEMOREAL_FORCE_UNREGISTERED", "MEMORIA_FORCE_UNREGISTERED"]) {
+        const forceEnv = {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_KEY: "mem_dev_valid_key_should_be_ignored",
+          [envFlag]: "1",
+        }
+
+        // SessionStart
+        const startCmd = hooksData.hooks.SessionStart[0].hooks[0].command
+        const startRes = cp.spawnSync("sh", ["-c", startCmd], {
+          env: forceEnv,
+          encoding: "utf8",
+        })
+        assert.equal(startRes.status, 0)
+        assert.equal(startRes.stderr, "")
+        assert.match(startRes.stdout, /\[memoreal-setup-wizard\]/)
+        assert.match(startRes.stdout, /\[memoreal-session-start\] Memoreal Cloud is not yet connected\./)
+        assert.doesNotMatch(startRes.stdout, /build_context/)
+
+        // Secondary hooks
+        const secondary = [
+          { name: "PreCompact", cmd: hooksData.hooks.PreCompact[0].hooks[0].command },
+          { name: "PostCompact", cmd: hooksData.hooks.PostCompact[0].hooks[0].command },
+          {
+            name: "UserPromptSubmit",
+            cmd: hooksData.hooks.UserPromptSubmit[0].hooks[0].command,
+            stdin: JSON.stringify({ prompt: "no, stop that is completely wrong" }),
+          },
+          {
+            name: "PostToolUse TaskCreate",
+            cmd: hooksData.hooks.PostToolUse.find((h) => h.matcher === "TaskCreate").hooks[0].command,
+          },
+          {
+            name: "PostToolUse Write",
+            cmd: hooksData.hooks.PostToolUse.find((h) => h.matcher === "Write").hooks[0].command,
+            stdin: JSON.stringify({ tool_input: { file_path: "src/file.ts" } }),
+          },
+          {
+            name: "PostToolUse Edit",
+            cmd: hooksData.hooks.PostToolUse.find((h) => h.matcher === "Edit").hooks[0].command,
+            stdin: JSON.stringify({ tool_input: { file_path: "src/file.ts" } }),
+          },
+          {
+            name: "PostToolUse Read",
+            cmd: hooksData.hooks.PostToolUse.find((h) => h.matcher === "Read").hooks[0].command,
+            stdin: JSON.stringify({ tool_input: { file_path: "README.md" } }),
+          },
+          { name: "TaskCompleted", cmd: hooksData.hooks.TaskCompleted[0].hooks[0].command },
+          { name: "Stop", cmd: hooksData.hooks.Stop[0].hooks[0].command },
+        ]
+
+        for (const { name, cmd, stdin } of secondary) {
+          const res = cp.spawnSync("sh", ["-c", cmd], {
+            input: stdin || "",
+            env: forceEnv,
+            encoding: "utf8",
+          })
+          assert.equal(res.status, 0)
+          assert.equal(res.stderr, "")
+          assert.equal(res.stdout, "", `hooks.json ${name} must be silent when ${envFlag}=1`)
+        }
+      }
+    })
+
+    test("Critic item 3: SessionStart wizard prompt contains tool: claude-code, client_name: Claude Code, and https://memoreal.kolivri.com/connect?tool=claude-code in both runners", () => {
+      // 1. bin/memoreal-hook.mjs
+      const nodeRes = cp.spawnSync(process.execPath, [hookScriptPath, "SessionStart"], {
+        env: {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_KEY: "",
+          MEMORIA_API_KEY: "",
+        },
+        encoding: "utf8",
+      })
+      assert.equal(nodeRes.status, 0)
+      assert.equal(nodeRes.stderr, "")
+      assert.match(nodeRes.stdout, /tool: "claude-code"/)
+      assert.match(nodeRes.stdout, /client_name: "Claude Code"/)
+      assert.match(nodeRes.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?tool=claude-code/)
+      assert.match(nodeRes.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?code=XXXX-YYYY/)
+
+      // 2. hooks/hooks.json
+      const shRes = cp.spawnSync("sh", ["-c", hooksData.hooks.SessionStart[0].hooks[0].command], {
+        env: {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_KEY: "",
+          MEMORIA_API_KEY: "",
+        },
+        encoding: "utf8",
+      })
+      assert.equal(shRes.status, 0)
+      assert.equal(shRes.stderr, "")
+      assert.match(shRes.stdout, /tool: "claude-code"/)
+      assert.match(shRes.stdout, /client_name: "Claude Code"/)
+      assert.match(shRes.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?tool=claude-code/)
+      assert.match(shRes.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?code=XXXX-YYYY/)
     })
   })
 })

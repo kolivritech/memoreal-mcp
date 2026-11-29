@@ -91,6 +91,10 @@ export function resolveCloudConfig(customHome) {
     /^http:\/\/(localhost|127\.0\.0\.1)(:[0-9]+)?(\/[A-Za-z0-9._/-]*)?$/.test(candidateUrl)
   const apiUrl = isSafeUrl ? candidateUrl : "https://memoreal.kolivri.com"
 
+  if (process.env.MEMOREAL_FORCE_UNREGISTERED === "1" || process.env.MEMORIA_FORCE_UNREGISTERED === "1") {
+    return { apiUrl, apiKey: "", baseHome }
+  }
+
   const envCandidates = [
     process.env.MEMOREAL_API_KEY,
     process.env.MEMORIA_API_KEY,
@@ -134,9 +138,9 @@ export function resolveCloudConfig(customHome) {
 
 const WIZARD_PROMPT =
   '[memoreal-session-start] Memoreal Cloud is not yet connected.\n' +
-  'Drive the 3-Click Interactive In-Chat Wizard using AskUserQuestion (Claude Code) or question (OpenCode & Cursor):\n' +
+  '[memoreal-setup-wizard] Drive the 3-Click Interactive In-Chat Wizard using AskUserQuestion (Claude Code) or question (OpenCode & Cursor):\n' +
   '- Step 1: Present choice card "Connect in 1 Click via Google / Browser (Recommended)" vs "Skip for this session".\n' +
-  '- Step 2: Call connect_account({ action: "start" }) and present clickable https://memoreal.kolivri.com/connect?code=XXXX-YYYY link with "I clicked Authorize — Verify" card (calling connect_account({ action: "status" })).\n' +
+  '- Step 2: Call connect_account({ action: "start", tool: "claude-code", client_name: "Claude Code" }) and present clickable https://memoreal.kolivri.com/connect?tool=claude-code (https://memoreal.kolivri.com/connect?code=XXXX-YYYY) link with "I clicked Authorize — Verify" card (calling connect_account({ action: "status" })).\n' +
   '- Step 3: Once connected, present choice card "Yes — Index repo now (Recommended)" vs "Later".\n' +
   'Never ask the user to paste a raw API key into chat.'
 
@@ -239,6 +243,10 @@ async function runHook() {
         headers: authHeaders,
         signal: AbortSignal.timeout(2500),
       })
+      if (healthRes.status === 401) {
+        console.log(WIZARD_PROMPT)
+        process.exit(0)
+      }
       if (!healthRes.ok) {
         throw new Error(`health status ${healthRes.status}`)
       }
@@ -251,11 +259,15 @@ async function runHook() {
           body: JSON.stringify(contextBody),
           signal: AbortSignal.timeout(2500),
         })
+        if (ctxRes.status === 401) {
+          console.log(WIZARD_PROMPT)
+          process.exit(0)
+        }
         if (!ctxRes.ok) {
           console.log(
             `[memoreal-session-start] namespace=${ns}. Health: ${healthText}. Call build_context MCP tool with namespace "${ns}" and query "${query}" to load prior context.`
           )
-          return
+          process.exit(0)
         }
         const ctxText = await ctxRes.text()
         console.log(healthText)
@@ -271,7 +283,7 @@ async function runHook() {
         `[memoreal-session-start] namespace=${ns}. Call build_context MCP tool with namespace "${ns}" and query "${query}" and token_budget 4096 to load prior session context.`
       )
     }
-    return
+    process.exit(0)
   }
 
   if (eventName === "PreCompact") {

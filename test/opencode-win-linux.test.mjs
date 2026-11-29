@@ -1,11 +1,12 @@
 import test, { describe, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs"
 import { join, basename } from "node:path"
+import { fileURLToPath } from "node:url"
 import { tmpdir } from "node:os"
 import http from "node:http"
 
-import {
+import memorealDefault, {
   deriveNamespace,
   derivePathNamespace,
   sanitizeLogicalNamespace,
@@ -13,12 +14,23 @@ import {
   resolveCloudConfig,
   fetchSessionStartContext,
   MEMOREAL_CLIENT_VERSION,
+  ONBOARDING_WIZARD_PROMPT,
+  PLACEHOLDER_KEY_REGEX,
+  isPlaceholderApiKey,
+  isUnregisteredApiKey,
+  isSecondaryHookSilenced,
+  buildSetupWizardPrompt,
+  isChildSession,
+  isChildSubagentSession,
   buildReadSuffix,
   buildWriteSuffix,
   buildEditSuffix,
   MemorealHooksPlugin,
+  MemoriaHooksPlugin,
   setup,
 } from "../opencode/memoreal-hooks.js"
+import * as memorealModule from "../opencode/memoreal-hooks.js"
+import memoriaDefault, * as memoriaModule from "../opencode/memoria-hooks.js"
 
 describe("WS-1: Windows Backslash & Linux XDG_CONFIG_HOME Support in OpenCode Hooks", () => {
   let tempDirs = []
@@ -762,6 +774,430 @@ describe("WS-1: Windows Backslash & Linux XDG_CONFIG_HOME Support in OpenCode Ho
         assert.ok(receivedContextBody)
         assert.equal(receivedContextBody.namespace, expectedScratchNs)
         assert.equal(receivedContextBody.legacy_namespace, undefined)
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+  })
+
+  describe("WS-1: Single Source of Truth Parity, Delegation to bin/memoreal-ns.mjs, and 401 Recovery", () => {
+    test("opencode/memoreal-hooks.js line count is < 500 proving zero duplicated manifest parser", () => {
+      const filePath = fileURLToPath(new URL("../opencode/memoreal-hooks.js", import.meta.url))
+      const content = readFileSync(filePath, "utf8")
+      const lines = content.split(/\r?\n/)
+      assert.ok(
+        lines.length < 500,
+        `Expected opencode/memoreal-hooks.js to have < 500 lines, but found ${lines.length}`
+      )
+      assert.ok(
+        lines.length > 200,
+        `Expected opencode/memoreal-hooks.js to be substantive (> 200 lines), found ${lines.length}`
+      )
+      assert.equal(content.includes("function extractManifestProjectName"), false)
+      assert.equal(content.includes("function findNearestCodeRoot"), false)
+      assert.equal(content.includes("function resolveCanonicalProjectRoot"), false)
+      assert.equal(content.includes("const GENERIC_MANIFEST_NAMES"), false)
+    })
+
+    test("all 21 canonical and legacy symbols are exported from both memoreal-hooks.js and memoria-hooks.js", () => {
+      const expectedExports = [
+        "MEMOREAL_CLIENT_VERSION",
+        "ONBOARDING_WIZARD_PROMPT",
+        "PLACEHOLDER_KEY_REGEX",
+        "isPlaceholderApiKey",
+        "isUnregisteredApiKey",
+        "isSecondaryHookSilenced",
+        "buildSetupWizardPrompt",
+        "isChildSession",
+        "isChildSubagentSession",
+        "derivePathNamespace",
+        "sanitizeLogicalNamespace",
+        "resolveOpenCodeNamespaceInfo",
+        "deriveNamespace",
+        "resolveCloudConfig",
+        "fetchSessionStartContext",
+        "buildReadSuffix",
+        "buildWriteSuffix",
+        "buildEditSuffix",
+        "MemorealHooksPlugin",
+        "MemoriaHooksPlugin",
+        "setup",
+      ]
+
+      for (const name of expectedExports) {
+        assert.ok(name in memorealModule, `memoreal-hooks.js missing export: ${name}`)
+        assert.ok(name in memoriaModule, `memoria-hooks.js missing export: ${name}`)
+        assert.ok(name in memorealDefault, `memorealDefault missing property: ${name}`)
+        assert.ok(name in memoriaDefault, `memoriaDefault missing property: ${name}`)
+        assert.equal(
+          typeof memorealModule[name],
+          typeof memoriaModule[name],
+          `Export type mismatch for ${name}`
+        )
+      }
+
+      assert.equal(isUnregisteredApiKey, isPlaceholderApiKey)
+      assert.equal(MemoriaHooksPlugin, MemorealHooksPlugin)
+      assert.ok(PLACEHOLDER_KEY_REGEX instanceof RegExp)
+      assert.equal(PLACEHOLDER_KEY_REGEX.test("mem_dev_your_key_here"), true)
+      assert.equal(PLACEHOLDER_KEY_REGEX.test("your_api_key"), true)
+      assert.equal(PLACEHOLDER_KEY_REGEX.test("placeholder"), true)
+      assert.equal(PLACEHOLDER_KEY_REGEX.test("<your-key>"), true)
+      assert.equal(PLACEHOLDER_KEY_REGEX.test("${MEMOREAL_API_KEY}"), true)
+      assert.equal(PLACEHOLDER_KEY_REGEX.test("..."), true)
+      assert.equal(PLACEHOLDER_KEY_REGEX.test("valid_key_12345"), false)
+
+      assert.equal(memorealDefault.id, "memoreal-hooks")
+      assert.equal(memoriaDefault.id, "memoria-hooks")
+      assert.equal(memorealDefault.server, MemorealHooksPlugin)
+      assert.equal(memoriaDefault.server, MemorealHooksPlugin)
+      assert.equal(memorealDefault.setup, setup)
+      assert.equal(memoriaDefault.setup, setup)
+
+      assert.ok(ONBOARDING_WIZARD_PROMPT.includes("[memoreal-setup-wizard]"))
+      assert.ok(
+        ONBOARDING_WIZARD_PROMPT.includes(
+          "[memoreal-session-start] Memoreal Cloud is not yet connected.\n[memoreal-setup-wizard]"
+        )
+      )
+
+      const wizardDefault = buildSetupWizardPrompt("my-repo")
+      assert.match(wizardDefault, /\[memoreal-setup-wizard\] namespace=my-repo/)
+      assert.match(wizardDefault, /\?tool=opencode/)
+      assert.match(wizardDefault, /Step 1:/)
+      assert.match(wizardDefault, /Step 2:/)
+      assert.match(wizardDefault, /Step 3:/)
+
+      const wizardCustom = buildSetupWizardPrompt("other-repo", { tool: "cursor", clientName: "Cursor" })
+      assert.match(wizardCustom, /\[memoreal-setup-wizard\] namespace=other-repo/)
+      assert.match(wizardCustom, /\?tool=cursor/)
+      assert.match(wizardCustom, /client_name: "Cursor"/)
+    })
+
+    test("fetchSessionStartContext emits [memoreal-setup-wizard] on HTTP 401 on /v1/health or /v1/memories/context", async () => {
+      const codeRepoDir = makeTempDir("memoreal-401-code-")
+      writeFileSync(
+        join(codeRepoDir, "package.json"),
+        JSON.stringify({ name: "unauthorized-service" }),
+        "utf8"
+      )
+
+      let healthStatus = 401
+      let contextStatus = 200
+
+      const server = http.createServer((req, res) => {
+        if (req.method === "GET" && req.url === "/v1/health") {
+          res.writeHead(healthStatus, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: "Unauthorized", status: healthStatus }))
+          return
+        }
+        if (req.method === "POST" && req.url === "/v1/memories/context") {
+          res.writeHead(contextStatus, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: "Unauthorized", status: contextStatus }))
+          return
+        }
+        res.writeHead(404)
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+
+      const mockHome = makeTempDir("memoreal-401-home-")
+      const cfgDir = join(mockHome, ".memoreal")
+      mkdirSync(cfgDir, { recursive: true })
+      writeFileSync(
+        join(cfgDir, "config.env"),
+        `MEMOREAL_API_KEY=test_revoked_key\nMEMOREAL_API_URL=http://127.0.0.1:${port}\n`,
+        "utf8"
+      )
+
+      try {
+        // Case 1: health returns 401
+        healthStatus = 401
+        contextStatus = 200
+        const out1 = await fetchSessionStartContext(codeRepoDir, mockHome)
+        assert.match(out1, /\[memoreal-setup-wizard\] namespace=unauthorized-service/)
+        assert.match(out1, /\?tool=opencode/)
+
+        // Case 2: health returns 200, context returns 401
+        healthStatus = 200
+        contextStatus = 401
+        const out2 = await fetchSessionStartContext(codeRepoDir, mockHome)
+        assert.match(out2, /\[memoreal-setup-wizard\] namespace=unauthorized-service/)
+        assert.match(out2, /\?tool=opencode/)
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+
+    test("MEMOREAL_FORCE_UNREGISTERED=1 and MEMORIA_FORCE_UNREGISTERED=1 silence secondary hooks and return wizard", async () => {
+      const mockHome = makeTempDir("force-unreg-home-")
+      const cfgDir = join(mockHome, ".memoreal")
+      mkdirSync(cfgDir, { recursive: true })
+      writeFileSync(
+        join(cfgDir, "config.env"),
+        "MEMOREAL_API_KEY=valid_key_present\nMEMOREAL_API_URL=https://memoria.kolivri.com\n",
+        "utf8"
+      )
+
+      process.env.MEMOREAL_FORCE_UNREGISTERED = "1"
+      try {
+        const cfg = resolveCloudConfig(mockHome)
+        assert.equal(cfg.apiKey, "")
+        assert.equal(isSecondaryHookSilenced(mockHome), true)
+
+        const codeRepoDir = makeTempDir("force-unreg-repo-")
+        writeFileSync(join(codeRepoDir, "package.json"), JSON.stringify({ name: "forced-unreg" }), "utf8")
+        const out = await fetchSessionStartContext(codeRepoDir, mockHome)
+        assert.equal(out, ONBOARDING_WIZARD_PROMPT)
+
+        assert.equal(buildReadSuffix("README.md", "forced-unreg", mockHome), "")
+        assert.equal(buildWriteSuffix("src/index.ts", "forced-unreg", mockHome), "")
+        assert.equal(buildEditSuffix("src/index.ts", "forced-unreg", mockHome), "")
+
+        const plugin = await MemorealHooksPlugin({ directory: codeRepoDir })
+        const readOutput = { output: "File content" }
+        await plugin["tool.execute.after"](
+          { sessionID: "s-force", tool: "read", args: { path: "README.md" } },
+          readOutput
+        )
+        assert.equal(readOutput.output, "File content")
+      } finally {
+        delete process.env.MEMOREAL_FORCE_UNREGISTERED
+      }
+
+      process.env.MEMORIA_FORCE_UNREGISTERED = "1"
+      try {
+        const cfg = resolveCloudConfig(mockHome)
+        assert.equal(cfg.apiKey, "")
+        assert.equal(isSecondaryHookSilenced(mockHome), true)
+      } finally {
+        delete process.env.MEMORIA_FORCE_UNREGISTERED
+      }
+    })
+
+    test("HTTP 401 silences secondary hooks and invalidates apiKey in invalid401Keys", async () => {
+      const codeRepoDir = makeTempDir("memoreal-401-silence-code-")
+      writeFileSync(
+        join(codeRepoDir, "package.json"),
+        JSON.stringify({ name: "silenced-401-service" }),
+        "utf8"
+      )
+
+      const server = http.createServer((req, res) => {
+        if (req.method === "GET" && req.url === "/v1/health") {
+          res.writeHead(401, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: "Unauthorized", status: 401 }))
+          return
+        }
+        res.writeHead(404)
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+
+      const mockHome = makeTempDir("memoreal-401-silence-home-")
+      const cfgDir = join(mockHome, ".memoreal")
+      mkdirSync(cfgDir, { recursive: true })
+      writeFileSync(
+        join(cfgDir, "config.env"),
+        `MEMOREAL_API_KEY=test_revoked_silenced_key\nMEMOREAL_API_URL=http://127.0.0.1:${port}\n`,
+        "utf8"
+      )
+      process.env.MEMOREAL_HOME = mockHome
+
+      try {
+        const out = await fetchSessionStartContext(codeRepoDir, mockHome)
+        assert.match(out, /\[memoreal-setup-wizard\] namespace=silenced-401-service/)
+        assert.equal(isSecondaryHookSilenced(mockHome), true)
+        assert.equal(isSecondaryHookSilenced(), true)
+
+        assert.equal(buildReadSuffix("README.md", "test-ns", mockHome), "")
+        assert.equal(buildWriteSuffix("src/main.ts", "test-ns", mockHome), "")
+        assert.equal(buildEditSuffix("src/main.ts", "test-ns", mockHome), "")
+
+        const plugin = await MemorealHooksPlugin({ directory: codeRepoDir })
+        const toolOutput = { output: "Original content" }
+        await plugin["tool.execute.after"](
+          { sessionID: "s-401", tool: "read", args: { path: "README.md" } },
+          toolOutput
+        )
+        assert.equal(toolOutput.output, "Original content")
+
+        const compactOutput = { context: [] }
+        await plugin["experimental.session.compacting"](
+          { sessionID: "s-401" },
+          compactOutput
+        )
+        assert.equal(compactOutput.context.length, 0)
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+
+    test("mid-session config.env key update hot-reloads context and re-enables secondary hooks", async () => {
+      const codeRepoDir = makeTempDir("memoreal-hotreload-code-")
+      writeFileSync(
+        join(codeRepoDir, "package.json"),
+        JSON.stringify({ name: "hotreload-service" }),
+        "utf8"
+      )
+
+      let receivedAuthHeader = ""
+      const server = http.createServer((req, res) => {
+        if (req.method === "GET" && req.url === "/v1/health") {
+          receivedAuthHeader = req.headers["authorization"] || ""
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ status: "healthy" }))
+          return
+        }
+        if (req.method === "POST" && req.url === "/v1/memories/context") {
+          receivedAuthHeader = req.headers["authorization"] || ""
+          res.writeHead(200, { "Content-Type": "text/plain" })
+          res.end("hotreloaded cloud memories")
+          return
+        }
+        res.writeHead(404)
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+
+      const mockHome = makeTempDir("memoreal-hotreload-home-")
+      const cfgDir = join(mockHome, ".memoreal")
+      mkdirSync(cfgDir, { recursive: true })
+      writeFileSync(
+        join(cfgDir, "config.env"),
+        `MEMOREAL_API_KEY=\nMEMOREAL_API_URL=http://127.0.0.1:${port}\n`,
+        "utf8"
+      )
+      process.env.MEMOREAL_HOME = mockHome
+      delete process.env.MEMOREAL_API_KEY
+      delete process.env.MEMORIA_API_KEY
+
+      try {
+        // --- Test with v1 MemorealHooksPlugin ---
+        const plugin = await MemorealHooksPlugin({ directory: codeRepoDir })
+
+        // Turn 1: unregistered -> wizard emitted once
+        const turn1Output = { system: [] }
+        await plugin["experimental.chat.system.transform"]({ sessionID: "s-hot" }, turn1Output)
+        assert.equal(turn1Output.system.length, 1)
+        assert.match(turn1Output.system[0], /\[memoreal-setup-wizard\]/)
+
+        // Secondary hooks silenced on turn 1
+        const readTurn1 = { output: "initial output" }
+        await plugin["tool.execute.after"](
+          { sessionID: "s-hot", tool: "read", args: { path: "README.md" } },
+          readTurn1
+        )
+        assert.equal(readTurn1.output, "initial output")
+
+        // Turn 2: still unregistered -> wizard NOT repeated
+        const turn2Output = { system: [] }
+        await plugin["experimental.chat.system.transform"]({ sessionID: "s-hot" }, turn2Output)
+        assert.equal(turn2Output.system.length, 0)
+
+        // Mid-session update: write valid key to config.env
+        writeFileSync(
+          join(cfgDir, "config.env"),
+          `MEMOREAL_API_KEY=test_valid_hotreload_key\nMEMOREAL_API_URL=http://127.0.0.1:${port}\n`,
+          "utf8"
+        )
+
+        // Turn 3: key updated -> hot-reloads context from server
+        const turn3Output = { system: [] }
+        await plugin["experimental.chat.system.transform"]({ sessionID: "s-hot" }, turn3Output)
+        assert.equal(turn3Output.system.length, 1)
+        assert.match(turn3Output.system[0], /\[memoreal-session-start\] namespace=hotreload-service/)
+        assert.match(turn3Output.system[0], /hotreloaded cloud memories/)
+        assert.equal(receivedAuthHeader, "Bearer test_valid_hotreload_key")
+
+        // Secondary hooks now re-enabled
+        const readTurn3 = { output: "initial output" }
+        await plugin["tool.execute.after"](
+          { sessionID: "s-hot", tool: "read", args: { path: "README.md" } },
+          readTurn3
+        )
+        assert.match(readTurn3.output, /\[memoreal-recall-doc\]/)
+        assert.match(readTurn3.output, /namespace: hotreload-service/)
+
+        // --- Test with v2 setup ---
+        // Reset key to empty for v2 test
+        writeFileSync(
+          join(cfgDir, "config.env"),
+          `MEMOREAL_API_KEY=\nMEMOREAL_API_URL=http://127.0.0.1:${port}\n`,
+          "utf8"
+        )
+        const hooks = {}
+        const mockCtx = {
+          location: { directory: codeRepoDir },
+          session: {
+            hook: async (name, handler) => {
+              hooks[name] = handler
+            },
+            get: async () => ({ id: "s-v2-hot" }),
+          },
+          tool: {
+            hook: async (name, handler) => {
+              hooks[name] = handler
+            },
+          },
+          event: {
+            subscribe: () => ({
+              [Symbol.asyncIterator]: async function* () {},
+            }),
+          },
+        }
+        await setup(mockCtx)
+
+        // V2 Turn 1: unregistered -> wizard emitted once
+        const v2Turn1 = { sessionID: "s-v2-hot", system: [] }
+        await hooks["context"](v2Turn1)
+        assert.equal(v2Turn1.system.length, 1)
+        assert.match(v2Turn1.system[0].text, /\[memoreal-setup-wizard\]/)
+
+        // V2 Turn 2: wizard not repeated
+        const v2Turn2 = { sessionID: "s-v2-hot", system: [] }
+        await hooks["context"](v2Turn2)
+        assert.equal(v2Turn2.system.length, 0)
+
+        // V2 mid-session update
+        writeFileSync(
+          join(cfgDir, "config.env"),
+          `MEMOREAL_API_KEY=test_v2_hotreload_key\nMEMOREAL_API_URL=http://127.0.0.1:${port}\n`,
+          "utf8"
+        )
+
+        // V2 Turn 3: hot-reloaded context
+        const v2Turn3 = { sessionID: "s-v2-hot", system: [] }
+        await hooks["context"](v2Turn3)
+        assert.equal(v2Turn3.system.length, 1)
+        assert.match(v2Turn3.system[0].text, /\[memoreal-session-start\] namespace=hotreload-service/)
+        assert.match(v2Turn3.system[0].text, /hotreloaded cloud memories/)
+
+        // V2 tool hook re-enabled
+        const v2ToolEvent = {
+          sessionID: "s-v2-hot",
+          status: "completed",
+          tool: "read",
+          input: { path: "README.md" },
+          result: { content: "Original output" },
+        }
+        await hooks["execute.after"](v2ToolEvent)
+        assert.match(v2ToolEvent.result.content, /\[memoreal-recall-doc\]/)
       } finally {
         if (typeof server.closeAllConnections === "function") {
           server.closeAllConnections()
