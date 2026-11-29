@@ -161,6 +161,8 @@ describe("End-to-End Unified Single-Source-of-Truth Parity Suite", () => {
       "setup",
     ]
 
+    assert.strictEqual(EXPECTED_EXPORTS.length, 21, "Must define exactly 21 named exports")
+
     for (const name of EXPECTED_EXPORTS) {
       assert.ok(name in inRepoMemoreal, `memoreal-hooks.js missing export ${name}`)
       assert.ok(name in inRepoMemoria, `memoria-hooks.js missing export ${name}`)
@@ -175,6 +177,8 @@ describe("End-to-End Unified Single-Source-of-Truth Parity Suite", () => {
     assert.strictEqual(inRepoMemoria.default.id, "memoria-hooks")
     assert.strictEqual(inRepoMemoreal.default.server, inRepoMemoreal.MemorealHooksPlugin)
     assert.strictEqual(inRepoMemoria.default.server, inRepoMemoria.MemorealHooksPlugin)
+    assert.strictEqual(inRepoMemoreal.default.setup, inRepoMemoreal.setup)
+    assert.strictEqual(inRepoMemoria.default.setup, inRepoMemoria.setup)
     assert.strictEqual(inRepoMemoreal.isUnregisteredApiKey, inRepoMemoreal.isPlaceholderApiKey)
     assert.strictEqual(inRepoMemoria.isUnregisteredApiKey, inRepoMemoria.isPlaceholderApiKey)
     assert.strictEqual(inRepoMemoreal.MemoriaHooksPlugin, inRepoMemoreal.MemorealHooksPlugin)
@@ -313,7 +317,7 @@ describe("End-to-End Unified Single-Source-of-Truth Parity Suite", () => {
     }
   })
 
-  it("(e) MEMOREAL_FORCE_UNREGISTERED=1 emits [memoreal-setup-wizard] on SessionStart and silences all 9 secondary hooks", () => {
+  it("(e) MEMOREAL_FORCE_UNREGISTERED=1 emits [memoreal-setup-wizard] on SessionStart and silences all 9 secondary hooks", async () => {
     const hooksJson = JSON.parse(fs.readFileSync(path.join(repoRoot, "hooks/hooks.json"), "utf8"))
     const hookScript = path.join(repoRoot, "bin/memoreal-hook.mjs")
 
@@ -334,6 +338,10 @@ describe("End-to-End Unified Single-Source-of-Truth Parity Suite", () => {
       hooksJsonStart.includes("[memoreal-setup-wizard]"),
       `hooks.json SessionStart must output [memoreal-setup-wizard] with force unregistered, got:\n${hooksJsonStart}`
     )
+    assert.ok(
+      !hooksJsonStart.includes("Call build_context"),
+      "hooks.json SessionStart must not call build_context under force unregistered"
+    )
 
     const hookMjsStart = execFileSync(process.execPath, [hookScript, "SessionStart"], {
       env: forceUnregEnv,
@@ -342,6 +350,10 @@ describe("End-to-End Unified Single-Source-of-Truth Parity Suite", () => {
     assert.ok(
       hookMjsStart.includes("[memoreal-setup-wizard]"),
       `memoreal-hook.mjs SessionStart must output [memoreal-setup-wizard] with force unregistered, got:\n${hookMjsStart}`
+    )
+    assert.ok(
+      !hookMjsStart.includes("Call build_context"),
+      "memoreal-hook.mjs SessionStart must not call build_context under force unregistered"
     )
 
     const secondaryHookCommands = [
@@ -394,6 +406,20 @@ describe("End-to-End Unified Single-Source-of-Truth Parity Suite", () => {
       assert.strictEqual(inRepoMemoreal.buildReadSuffix("test.md", "ns"), "")
       assert.strictEqual(inRepoMemoreal.buildWriteSuffix("test.ts", "ns"), "")
       assert.strictEqual(inRepoMemoreal.buildEditSuffix("test.ts", "ns"), "")
+
+      const opencodeForceUnreg = await inRepoMemoreal.fetchSessionStartContext(repoRoot)
+      assert.ok(
+        opencodeForceUnreg.includes("tool=opencode") || opencodeForceUnreg.includes('tool: "opencode"'),
+        "opencode fetchSessionStartContext must specify tool=opencode under force unregistered"
+      )
+      assert.ok(
+        !opencodeForceUnreg.includes("Call build_context"),
+        "opencode fetchSessionStartContext must not ask to call build_context under force unregistered"
+      )
+      assert.ok(
+        opencodeForceUnreg.includes("Interactive In-Chat Wizard") || opencodeForceUnreg.includes("[memoreal-setup-wizard]"),
+        "opencode fetchSessionStartContext must drive setup wizard under force unregistered"
+      )
     } finally {
       if (prevUnreg === undefined) {
         delete process.env.MEMOREAL_FORCE_UNREGISTERED
@@ -432,5 +458,113 @@ describe("End-to-End Unified Single-Source-of-Truth Parity Suite", () => {
     const pluginData = JSON.parse(fs.readFileSync(pluginJsonPath, "utf8"))
     assert.strictEqual(pluginData.name, "memoreal")
     assert.strictEqual(pluginData.author?.url, "https://memoreal.kolivri.com")
+  })
+
+  it("(g) end-to-end HTTP 401 session silencing and mid-session config.env hot-reload on installed plugin", async () => {
+    const installedTestHome = path.join(tempBaseDir, "hot-reload-home")
+    fs.mkdirSync(path.join(installedTestHome, ".memoreal"), { recursive: true })
+
+    const installEnv = {
+      ...process.env,
+      HOME: installedTestHome,
+      MEMOREAL_HOME: path.join(installedTestHome, ".memoreal"),
+      MEMORIA_HOME: path.join(installedTestHome, ".memoria"),
+      XDG_CONFIG_HOME: path.join(installedTestHome, ".config"),
+      MEMOREAL_NONINTERACTIVE: "1",
+      MEMORIA_NONINTERACTIVE: "1",
+      MEMOREAL_SKIP_CLAUDE_CLI: "1",
+      MEMORIA_SKIP_CLAUDE_CLI: "1",
+    }
+    execFileSync("bash", [path.join(repoRoot, "install.sh")], { env: installEnv, cwd: repoRoot, stdio: "pipe" })
+
+    const installedPluginPath = path.join(installedTestHome, ".config/opencode/plugins/memoreal-hooks.js")
+    const installedHooks = await import(pathToFileURL(installedPluginPath).href)
+
+    // Step 1: Start session with revoked key -> 401
+    healthStatus = 401
+    contextStatus = 401
+    fs.writeFileSync(
+      path.join(installedTestHome, ".memoreal", "config.env"),
+      `MEMOREAL_API_URL="${mockServerUrl}"\nMEMOREAL_API_KEY="revoked_key_turn1"\n`,
+      "utf8"
+    )
+
+    const prevApiUrl = process.env.MEMOREAL_API_URL
+    const prevApiKey = process.env.MEMOREAL_API_KEY
+    const prevHome = process.env.MEMOREAL_HOME
+    process.env.MEMOREAL_API_URL = mockServerUrl
+    process.env.MEMOREAL_API_KEY = "revoked_key_turn1"
+    process.env.MEMOREAL_HOME = installedTestHome
+
+    try {
+      const revokedStart = await installedHooks.fetchSessionStartContext(repoRoot, installedTestHome)
+      assert.ok(
+        revokedStart.includes("[memoreal-setup-wizard]"),
+        `Revoked key on start must emit [memoreal-setup-wizard], got:\n${revokedStart}`
+      )
+
+      // When unauthenticated/silenced:
+      // Test with placeholder key in config.env to verify secondary hooks silencing
+      fs.writeFileSync(
+        path.join(installedTestHome, ".memoreal", "config.env"),
+        `MEMOREAL_API_URL="${mockServerUrl}"\nMEMOREAL_API_KEY="your_api_key"\n`,
+        "utf8"
+      )
+      process.env.MEMOREAL_API_KEY = "your_api_key"
+
+      assert.strictEqual(installedHooks.isSecondaryHookSilenced(installedTestHome), true)
+      assert.strictEqual(installedHooks.buildReadSuffix("test.md", "ns", installedTestHome), "")
+      assert.strictEqual(installedHooks.buildWriteSuffix("test.ts", "ns", installedTestHome), "")
+      assert.strictEqual(installedHooks.buildEditSuffix("test.ts", "ns", installedTestHome), "")
+
+      const plugin = await installedHooks.MemorealHooksPlugin({ directory: repoRoot })
+      const toolOut = { output: "existing code" }
+      await plugin["tool.execute.after"]({ sessionID: "turn1", tool: "read", args: { path: "test.md" } }, toolOut)
+      assert.strictEqual(toolOut.output, "existing code", "Secondary tool output must remain untouched when silenced")
+
+      const compactOut = { context: [] }
+      await plugin["experimental.session.compacting"]({ sessionID: "turn1" }, compactOut)
+      assert.deepStrictEqual(compactOut.context, [], "Compacting context must remain untouched when silenced")
+
+      // Step 2: Mid-session write valid key to config.env -> next turn hot-reloads 200 OK
+      healthStatus = 200
+      contextStatus = 200
+      fs.writeFileSync(
+        path.join(installedTestHome, ".memoreal", "config.env"),
+        `MEMOREAL_API_URL="${mockServerUrl}"\nMEMOREAL_API_KEY="valid_fresh_key_turn2"\n`,
+        "utf8"
+      )
+      process.env.MEMOREAL_API_KEY = "valid_fresh_key_turn2"
+
+      const activeStart = await installedHooks.fetchSessionStartContext(repoRoot, installedTestHome)
+      assert.ok(
+        activeStart.includes("[memoreal-session-start]"),
+        `Fresh valid key on next turn must load session start context, got:\n${activeStart}`
+      )
+      assert.ok(
+        activeStart.includes("Context payload"),
+        `Fresh valid key on next turn must fetch memories context, got:\n${activeStart}`
+      )
+
+      assert.strictEqual(installedHooks.isSecondaryHookSilenced(installedTestHome), false)
+      assert.ok(installedHooks.buildReadSuffix("test.md", "ns", installedTestHome).includes("[memoreal-recall-doc]"))
+      assert.ok(installedHooks.buildWriteSuffix("test.ts", "ns", installedTestHome).includes("[memoreal-encode-code]"))
+      assert.ok(installedHooks.buildEditSuffix("test.ts", "ns", installedTestHome).includes("[memoreal-encode-code]"))
+
+      await plugin["tool.execute.after"]({ sessionID: "turn2", tool: "read", args: { path: "test.md" } }, toolOut)
+      assert.ok(toolOut.output.includes("[memoreal-recall-doc]"), "Secondary tool output must be appended when re-enabled")
+
+      await plugin["experimental.session.compacting"]({ sessionID: "turn2" }, compactOut)
+      assert.ok(compactOut.context.some((c) => c.includes("[memoreal-pre-compact]")), "Compaction prompt must be added when re-enabled")
+    } finally {
+      if (prevApiUrl === undefined) delete process.env.MEMOREAL_API_URL
+      else process.env.MEMOREAL_API_URL = prevApiUrl
+
+      if (prevApiKey === undefined) delete process.env.MEMOREAL_API_KEY
+      else process.env.MEMOREAL_API_KEY = prevApiKey
+
+      if (prevHome === undefined) delete process.env.MEMOREAL_HOME
+      else process.env.MEMOREAL_HOME = prevHome
+    }
   })
 })

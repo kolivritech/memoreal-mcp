@@ -2,8 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import os from 'node:os';
+import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -427,6 +428,395 @@ describe('install.sh Execution & Security Isolation', () => {
       assert.ok(cursorJson.mcpServers.memoria);
       assert.equal(cursorJson.mcpServers.memoreal.headers.Authorization, `Bearer ${testKey}`);
       assert.equal(cursorJson.mcpServers.memoria.headers.Authorization, `Bearer ${testKey}`);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  function runInstallPty(steps, customEnv) {
+    const cleanEnv = { ...process.env, ...customEnv };
+    if (!customEnv.MEMOREAL_KEY) delete cleanEnv.MEMOREAL_KEY;
+    if (!customEnv.MEMORIA_KEY) delete cleanEnv.MEMORIA_KEY;
+    if (!customEnv.MEMOREAL_API_KEY) delete cleanEnv.MEMOREAL_API_KEY;
+    if (!customEnv.MEMORIA_API_KEY) delete cleanEnv.MEMORIA_API_KEY;
+
+    const pythonScript = `
+import os, pty, subprocess, select, sys, time, json
+
+env = json.loads(sys.argv[1])
+steps = json.loads(sys.argv[2])
+cmd = ['bash', sys.argv[3]]
+
+master, slave = pty.openpty()
+proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, close_fds=True, env=env)
+os.close(slave)
+
+output = bytearray()
+step_idx = 0
+start_time = time.time()
+
+while True:
+    r, _, _ = select.select([master], [], [], 0.05)
+    if master in r:
+        try:
+            chunk = os.read(master, 1024)
+            if not chunk:
+                break
+            output.extend(chunk)
+        except OSError:
+            break
+
+    current_text = output.decode('utf-8', errors='ignore')
+    if step_idx < len(steps):
+        expected = steps[step_idx].get("expect", "")
+        if not expected or expected in current_text:
+            delay = steps[step_idx].get("delay", 0)
+            if delay > 0:
+                time.sleep(delay)
+            to_send = steps[step_idx].get("send", "").encode('utf-8')
+            os.write(master, to_send)
+            step_idx += 1
+
+    if proc.poll() is not None:
+        while True:
+            r, _, _ = select.select([master], [], [], 0.05)
+            if master in r:
+                try:
+                    chunk = os.read(master, 1024)
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                except OSError:
+                    break
+            else:
+                break
+        break
+
+    if time.time() - start_time > 15:
+        proc.kill()
+        break
+
+proc.wait()
+os.close(master)
+sys.stdout.write(json.dumps({
+    "code": proc.returncode,
+    "output": output.decode('utf-8', errors='ignore'),
+    "duration_ms": int((time.time() - start_time) * 1000)
+}))
+`;
+
+    return new Promise((resolve, reject) => {
+      const proc = spawn('python3', ['-c', pythonScript, JSON.stringify(cleanEnv), JSON.stringify(steps), installShPath], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+
+      let stdout = '';
+      let stderr = '';
+      proc.stdout.on('data', chunk => { stdout += chunk; });
+      proc.stderr.on('data', chunk => { stderr += chunk; });
+      proc.on('error', reject);
+      proc.on('close', (exitCode) => {
+        if (!stdout) {
+          reject(new Error(`Python PTY runner exited with ${exitCode} and empty stdout. stderr: ${stderr}`));
+          return;
+        }
+        try {
+          resolve(JSON.parse(stdout));
+        } catch (e) {
+          reject(new Error(`Failed to parse python output: ${stdout}\nstderr: ${stderr}`));
+        }
+      });
+    });
+  }
+
+  it('(a) TTY Option 1: authorizes via mock device flow, saves mode 0600 config.env, and does NOT leak api_key to stdout', async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-pty-opt1-'));
+    let mockServer;
+    try {
+      const port = await new Promise((resolve) => {
+        mockServer = http.createServer((req, res) => {
+          let body = '';
+          req.on('data', chunk => { body += chunk; });
+          req.on('end', () => {
+            if (req.url === '/v1/auth/device/start' && req.method === 'POST') {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({
+                device_code: 'dev_code_test_123',
+                user_code: 'USER-789',
+                verification_uri: `http://127.0.0.1:${mockServer.address().port}/verify`,
+                interval: 1,
+                expires_in: 30,
+              }));
+            } else if (req.url === '/v1/auth/device/poll' && req.method === 'POST') {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({
+                status: 'approved',
+                api_key: 'mem_dev_pty_secret_999999',
+              }));
+            } else {
+              res.writeHead(404);
+              res.end();
+            }
+          });
+        });
+        mockServer.listen(0, '127.0.0.1', () => {
+          resolve(mockServer.address().port);
+        });
+      });
+
+      const res = await runInstallPty(
+        [{ expect: 'Select [1-3]', send: '1\n' }],
+        {
+          HOME: tmpHome,
+          MEMOREAL_API_URL: `http://127.0.0.1:${port}`,
+          MEMOREAL_URL: `http://127.0.0.1:${port}/v1/mcp`,
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+          MEMOREAL_SKIP_BROWSER_OPEN: '1',
+          MEMOREAL_NONINTERACTIVE: '0',
+          MEMORIA_NONINTERACTIVE: '0',
+        }
+      );
+
+      assert.equal(res.code, 0, `install.sh failed with code ${res.code}. Output:\n${res.output}`);
+      const cfgPath = path.join(tmpHome, '.memoreal', 'config.env');
+      assert.ok(fs.existsSync(cfgPath), 'config.env must exist');
+      const stat = fs.statSync(cfgPath);
+      assert.equal(stat.mode & 0o777, 0o600, 'config.env must have mode 0600');
+      const cfgText = fs.readFileSync(cfgPath, 'utf-8');
+      assert.match(cfgText, /MEMOREAL_API_KEY="mem_dev_pty_secret_999999"/);
+      assert.match(cfgText, /MEMORIA_API_KEY="mem_dev_pty_secret_999999"/);
+
+      // Verify ZERO secret substring leak to stdout
+      assert.ok(!res.output.includes('mem_dev_pty'), 'stdout/stderr must NOT contain secret api_key or prefix');
+      assert.match(res.output, /API Key:\s+\(configured — saved to config\.env, mode 0600\)/);
+    } finally {
+      if (mockServer) mockServer.close();
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('(b) TTY Option 1: breaks immediately and exits in < 5s when poll returns denied', async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-pty-denied-'));
+    let mockServer;
+    try {
+      const port = await new Promise((resolve) => {
+        mockServer = http.createServer((req, res) => {
+          let body = '';
+          req.on('data', chunk => { body += chunk; });
+          req.on('end', () => {
+            if (req.url === '/v1/auth/device/start' && req.method === 'POST') {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({
+                device_code: 'dev_code_test_deny',
+                user_code: 'USER-DENY',
+                verification_uri: `http://127.0.0.1:${mockServer.address().port}/verify`,
+                interval: 1,
+                expires_in: 300,
+              }));
+            } else if (req.url === '/v1/auth/device/poll' && req.method === 'POST') {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({
+                status: 'denied',
+              }));
+            } else {
+              res.writeHead(404);
+              res.end();
+            }
+          });
+        });
+        mockServer.listen(0, '127.0.0.1', () => {
+          resolve(mockServer.address().port);
+        });
+      });
+
+      const startTime = Date.now();
+      const res = await runInstallPty(
+        [{ expect: 'Select [1-3]', send: '1\n' }],
+        {
+          HOME: tmpHome,
+          MEMOREAL_API_URL: `http://127.0.0.1:${port}`,
+          MEMOREAL_URL: `http://127.0.0.1:${port}/v1/mcp`,
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+          MEMOREAL_SKIP_BROWSER_OPEN: '1',
+          MEMOREAL_NONINTERACTIVE: '0',
+          MEMORIA_NONINTERACTIVE: '0',
+        }
+      );
+      const elapsedMs = Date.now() - startTime;
+
+      assert.equal(res.code, 0, `install.sh failed with code ${res.code}. Output:\n${res.output}`);
+      assert.ok(elapsedMs < 5000, `Expected clean exit in < 5000ms, took ${elapsedMs}ms`);
+      assert.match(res.output, /Device authorization (denied|access_denied)\. Skipping\./);
+    } finally {
+      if (mockServer) mockServer.close();
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('(c) TTY Option 2: pastes hidden API key, saves mode 0600 config.env, and does NOT leak key to stdout', async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-pty-opt2-'));
+    try {
+      const res = await runInstallPty(
+        [
+          { expect: 'Select [1-3]', send: '2\n' },
+          { expect: 'input hidden', delay: 0.1, send: 'mem_dev_hidden_paste_888888\n' },
+        ],
+        {
+          HOME: tmpHome,
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+          MEMOREAL_SKIP_BROWSER_OPEN: '1',
+          MEMOREAL_NONINTERACTIVE: '0',
+          MEMORIA_NONINTERACTIVE: '0',
+        }
+      );
+
+      assert.equal(res.code, 0, `install.sh failed with code ${res.code}. Output:\n${res.output}`);
+      const cfgPath = path.join(tmpHome, '.memoreal', 'config.env');
+      assert.ok(fs.existsSync(cfgPath));
+      const stat = fs.statSync(cfgPath);
+      assert.equal(stat.mode & 0o777, 0o600);
+      const cfgText = fs.readFileSync(cfgPath, 'utf-8');
+      assert.match(cfgText, /MEMOREAL_API_KEY="mem_dev_hidden_paste_888888"/);
+      assert.match(cfgText, /MEMORIA_API_KEY="mem_dev_hidden_paste_888888"/);
+
+      // Verify ZERO substring "mem_dev_hidden" in output
+      assert.ok(!res.output.includes('mem_dev_hidden'), 'Output must NOT contain secret pasted key');
+      assert.match(res.output, /API Key:\s+\(configured — saved to config\.env, mode 0600\)/);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('(d) TTY Option 3: skips authentication cleanly, sets empty key, and prints unregistered wizard hint', async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-pty-opt3-'));
+    try {
+      const res = await runInstallPty(
+        [{ expect: 'Select [1-3]', send: '3\n' }],
+        {
+          HOME: tmpHome,
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+          MEMOREAL_SKIP_BROWSER_OPEN: '1',
+          MEMOREAL_NONINTERACTIVE: '0',
+          MEMORIA_NONINTERACTIVE: '0',
+        }
+      );
+
+      assert.equal(res.code, 0, `install.sh failed with code ${res.code}. Output:\n${res.output}`);
+      const cfgPath = path.join(tmpHome, '.memoreal', 'config.env');
+      assert.ok(fs.existsSync(cfgPath));
+      const cfgText = fs.readFileSync(cfgPath, 'utf-8');
+      assert.match(cfgText, /MEMOREAL_API_KEY=""/);
+      assert.match(cfgText, /MEMORIA_API_KEY=""/);
+
+      assert.match(res.output, /API Key:\s+\(not set — In-Chat Setup Wizard will run in Claude Code \/ OpenCode\)/);
+      assert.match(res.output, /Wizard:\s+Unregistered — run \/memoreal-connect or click the In-Chat Setup Wizard to activate 1,000 free calls/);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('(e) normalizes uppercase placeholder MEMOREAL_KEY, and re-running with empty key removes .headers from clients', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-headers-cleanup-'));
+    try {
+      const initialKey = 'mem_dev_initial_keyed_install_123';
+      const initialRes = spawnSync('bash', [installShPath], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          MEMOREAL_KEY: initialKey,
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(initialRes.status, 0);
+
+      // Verify headers exist initially
+      const opencodeJsonPath = path.join(tmpHome, '.config', 'opencode', 'opencode.json');
+      const cursorJsonPath = path.join(tmpHome, '.cursor', 'mcp.json');
+      const zedJsonPath = path.join(tmpHome, '.config', 'zed', 'settings.json');
+
+      assert.ok(JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf-8')).mcp.memoreal.headers);
+      assert.ok(JSON.parse(fs.readFileSync(cursorJsonPath, 'utf-8')).mcpServers.memoreal.headers);
+      assert.ok(JSON.parse(fs.readFileSync(zedJsonPath, 'utf-8')).context_servers.memoreal.headers);
+
+      // Re-run with uppercase placeholder key
+      const rerunRes = spawnSync('bash', [installShPath], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          MEMOREAL_KEY: 'MEM_DEV_YOUR_KEY_HERE',
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(rerunRes.status, 0);
+
+      const cfgText = fs.readFileSync(path.join(tmpHome, '.memoreal', 'config.env'), 'utf-8');
+      assert.match(cfgText, /MEMOREAL_API_KEY=""/);
+      assert.match(cfgText, /MEMORIA_API_KEY=""/);
+
+      // Verify .headers are removed across opencode.json, cursor mcp.json, and zed settings.json
+      const opencodeDoc = JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf-8'));
+      assert.equal(opencodeDoc.mcp.memoreal.headers, undefined, 'opencode.json memoreal.headers must be removed');
+      assert.equal(opencodeDoc.mcp.memoria.headers, undefined, 'opencode.json memoria.headers must be removed');
+
+      const cursorDoc = JSON.parse(fs.readFileSync(cursorJsonPath, 'utf-8'));
+      assert.equal(cursorDoc.mcpServers.memoreal.headers, undefined, 'cursor mcp.json memoreal.headers must be removed');
+      assert.equal(cursorDoc.mcpServers.memoria.headers, undefined, 'cursor mcp.json memoria.headers must be removed');
+
+      const zedDoc = JSON.parse(fs.readFileSync(zedJsonPath, 'utf-8'));
+      assert.equal(zedDoc.context_servers.memoreal.headers, undefined, 'zed settings.json memoreal.headers must be removed');
+      assert.equal(zedDoc.context_servers.memoria.headers, undefined, 'zed settings.json memoria.headers must be removed');
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('TTY Option 2: rejects pasted placeholder key with exit 1', async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-pty-opt2-ph-'));
+    try {
+      const res = await runInstallPty(
+        [
+          { expect: 'Select [1-3]', send: '2\n' },
+          { expect: 'input hidden', delay: 0.1, send: 'mem_dev_your_key_here\n' },
+        ],
+        {
+          HOME: tmpHome,
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+          MEMOREAL_SKIP_BROWSER_OPEN: '1',
+          MEMOREAL_NONINTERACTIVE: '0',
+          MEMORIA_NONINTERACTIVE: '0',
+        }
+      );
+
+      assert.notEqual(res.code, 0, 'Must exit with non-zero when placeholder is pasted');
+      assert.match(res.output, /Placeholder key/);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('TTY Option 2: rejects pasted metacharacters with exit 1', async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-pty-opt2-meta-'));
+    try {
+      const res = await runInstallPty(
+        [
+          { expect: 'Select [1-3]', send: '2\n' },
+          { expect: 'input hidden', delay: 0.1, send: 'bad_key; rm -rf /\n' },
+        ],
+        {
+          HOME: tmpHome,
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+          MEMOREAL_SKIP_BROWSER_OPEN: '1',
+          MEMOREAL_NONINTERACTIVE: '0',
+          MEMORIA_NONINTERACTIVE: '0',
+        }
+      );
+
+      assert.notEqual(res.code, 0, 'Must exit with non-zero when metacharacters are pasted');
+      assert.match(res.output, /Invalid MEMOREAL_KEY format/);
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }

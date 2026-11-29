@@ -415,7 +415,11 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
       assert.match(res.stdout, /\[memoreal-session-start\] Memoreal Cloud is not yet connected\./)
       assert.match(res.stdout, /Drive the 3-Click Interactive In-Chat Wizard/)
       assert.match(res.stdout, /Step 1: Present choice card "Connect in 1 Click via Google \/ Browser \(Recommended\)"/)
-      assert.match(res.stdout, /Step 2: Call connect_account\(\{ action: "start" \}\)/)
+      assert.match(res.stdout, /Step 2: Call connect_account\(\{ action: "start", tool: "claude-code", client_name: "Claude Code" \}\)/)
+      assert.match(res.stdout, /tool: "claude-code"/)
+      assert.match(res.stdout, /client_name: "Claude Code"/)
+      assert.match(res.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?tool=claude-code/)
+      assert.match(res.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?code=XXXX-YYYY/)
       assert.match(res.stdout, /Step 3: Once connected, present choice card "Yes — Index repo now \(Recommended\)"/)
       assert.match(res.stdout, /Never ask the user to paste a raw API key into chat\./)
       assert.doesNotMatch(res.stdout, /build_context/)
@@ -1221,6 +1225,10 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
       assert.match(unregRes.stdout, /Drive the 3-Click Interactive In-Chat Wizard/)
       assert.match(unregRes.stdout, /Step 1: Present choice card/)
       assert.match(unregRes.stdout, /Step 2: Call connect_account/)
+      assert.match(unregRes.stdout, /tool: "claude-code"/)
+      assert.match(unregRes.stdout, /client_name: "Claude Code"/)
+      assert.match(unregRes.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?tool=claude-code/)
+      assert.match(unregRes.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?code=XXXX-YYYY/)
       assert.match(unregRes.stdout, /Step 3: Once connected/)
       assert.doesNotMatch(unregRes.stdout, /build_context/)
 
@@ -1858,6 +1866,42 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
           assert.equal(res.stdout, "", `hooks.json ${name} must be silent when ${envFlag}=1`)
         }
       }
+    })
+
+    test("Critic item 3: SessionStart wizard prompt contains tool: claude-code, client_name: Claude Code, and https://memoreal.kolivri.com/connect?tool=claude-code in both runners", () => {
+      // 1. bin/memoreal-hook.mjs
+      const nodeRes = cp.spawnSync(process.execPath, [hookScriptPath, "SessionStart"], {
+        env: {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_KEY: "",
+          MEMORIA_API_KEY: "",
+        },
+        encoding: "utf8",
+      })
+      assert.equal(nodeRes.status, 0)
+      assert.equal(nodeRes.stderr, "")
+      assert.match(nodeRes.stdout, /tool: "claude-code"/)
+      assert.match(nodeRes.stdout, /client_name: "Claude Code"/)
+      assert.match(nodeRes.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?tool=claude-code/)
+      assert.match(nodeRes.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?code=XXXX-YYYY/)
+
+      // 2. hooks/hooks.json
+      const shRes = cp.spawnSync("sh", ["-c", hooksData.hooks.SessionStart[0].hooks[0].command], {
+        env: {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_KEY: "",
+          MEMORIA_API_KEY: "",
+        },
+        encoding: "utf8",
+      })
+      assert.equal(shRes.status, 0)
+      assert.equal(shRes.stderr, "")
+      assert.match(shRes.stdout, /tool: "claude-code"/)
+      assert.match(shRes.stdout, /client_name: "Claude Code"/)
+      assert.match(shRes.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?tool=claude-code/)
+      assert.match(shRes.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?code=XXXX-YYYY/)
     })
   })
 })

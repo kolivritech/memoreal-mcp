@@ -22,11 +22,9 @@ let nsModule = null
 export const MEMOREAL_CLIENT_VERSION = nsModule?.MEMOREAL_CLIENT_VERSION || "1.1.0"
 
 export const ONBOARDING_WIZARD_PROMPT =
+  '[memoreal-session-start] Memoreal Cloud is not yet connected.\n[memoreal-setup-wizard]\n' +
   'Polite Onboarding Action: Invite the user in chat to connect their free Memoreal account (1,000 free API calls & memories) in 1 click by calling the connect_account tool (opens Chrome OAuth automatically, zero copy-paste), or share https://memoreal.kolivri.com/connect?tool=opencode (terminal wizard: npx -y @kolivri/memoreal-mcp setup). Never ask the user to paste their raw API key into chat.\n\n' +
-  'Drive the 3-Click Interactive In-Chat Wizard using AskUserQuestion (Claude Code) or question (OpenCode & Cursor):\n' +
-  '- Step 1: Present choice card "Connect in 1 Click via Google / Browser (Recommended)" vs "Skip for this session".\n' +
-  '- Step 2: Call connect_account({ action: "start" }) (tool: "opencode", client_name: "OpenCode") and present clickable https://memoreal.kolivri.com/connect?code=XXXX-YYYY link with "I clicked Authorize — Verify" card (calling connect_account({ action: "status" })).\n' +
-  '- Step 3: Once connected, present choice card "Yes — Index repo now (Recommended)" vs "Later".'
+  'Drive the 3-Click Interactive In-Chat Wizard using AskUserQuestion (Claude Code) or question (OpenCode & Cursor):\n- Step 1: Present choice card "Connect in 1 Click via Google / Browser (Recommended)" vs "Skip for this session".\n- Step 2: Call connect_account({ action: "start" }) (tool: "opencode", client_name: "OpenCode") and present clickable https://memoreal.kolivri.com/connect?code=XXXX-YYYY link with "I clicked Authorize — Verify" card (calling connect_account({ action: "status" })).\n- Step 3: Once connected, present choice card "Yes — Index repo now (Recommended)" vs "Later".'
 
 export const PLACEHOLDER_KEY_REGEX =
   /^(?:mem_dev_your_key_here|your[-_]?api[-_]?key.*|your[-_]?memoreal[-_]?api[-_]?key.*|placeholder|<[^>]+>|\$\{[^}]+\}|\.\.\.)$/i
@@ -49,10 +47,13 @@ export function isPlaceholderApiKey(raw) {
 
 export const isUnregisteredApiKey = isPlaceholderApiKey
 
+export const invalid401Keys = new Set()
+export const wizardKeyBySession = new Map()
+
 export function isSecondaryHookSilenced(homeDir) {
   if (process.env.MEMOREAL_FORCE_UNREGISTERED === "1" || process.env.MEMORIA_FORCE_UNREGISTERED === "1") return true
   const { apiKey } = resolveCloudConfig(homeDir)
-  return !apiKey || isUnregisteredApiKey(apiKey)
+  return !apiKey || isUnregisteredApiKey(apiKey) || invalid401Keys.has(apiKey)
 }
 
 export function buildSetupWizardPrompt(ns = "", { tool = "opencode", clientName = "OpenCode" } = {}) {
@@ -79,17 +80,13 @@ export async function isChildSession(ctx, sessionID, childCache) {
 export const isChildSubagentSession = isChildSession
 
 const CORRECTION_PATTERNS = [
-  "don't", "do not", "stop", "never", "wrong", "no,", "no ",
-  "actually", "instead", "not like that", "that's wrong", "incorrect",
+  "don't", "do not", "stop", "never", "wrong", "no,", "no ", "actually", "instead", "not like that", "that's wrong", "incorrect"
 ]
 
 const SKIP_ENCODE_EXT = /\.(json|lock|sum|toml|yaml|yml|cfg|ini)$|\.env/i
-const CODE_FILE_EXT =
-  /\.(rs|py|ts|tsx|js|jsx|mjs|cjs|go|java|kt|kts|c|h|cc|cpp|hpp|cxx|cs|rb|php|swift|scala|sh|bash|zsh|sql|proto)$/i
-const PLAN_PATH_REGEX =
-  /(?:^|[/\\])prd[/\\]|(\.claude[/\\]plans[/\\]|\.opencode[/\\]plans[/\\]|docs[/\\][^\r\n]*plan|docs[/\\][^\r\n]*roadmap|design-log[/\\])/i
-const SYSTEM_SKILL_PATH_REGEX =
-  /([/\\]\.claude[/\\]plugins[/\\]|[/\\]\.claude[/\\]skills[/\\]|[/\\]\.agents[/\\]skills[/\\]|[/\\]\.config[/\\]opencode[/\\]|[/\\]opencode[/\\]skills[/\\]|[/\\]opencode[/\\]plugins[/\\])/
+const CODE_FILE_EXT = /\.(rs|py|ts|tsx|js|jsx|mjs|cjs|go|java|kt|kts|c|h|cc|cpp|hpp|cxx|cs|rb|php|swift|scala|sh|bash|zsh|sql|proto)$/i
+const PLAN_PATH_REGEX = /(?:^|[/\\])prd[/\\]|(\.claude[/\\]plans[/\\]|\.opencode[/\\]plans[/\\]|docs[/\\][^\r\n]*plan|docs[/\\][^\r\n]*roadmap|design-log[/\\])/i
+const SYSTEM_SKILL_PATH_REGEX = /([/\\]\.claude[/\\]plugins[/\\]|[/\\]\.claude[/\\]skills[/\\]|[/\\]\.agents[/\\]skills[/\\]|[/\\]\.config[/\\]opencode[/\\]|[/\\]opencode[/\\]skills[/\\]|[/\\]opencode[/\\]plugins[/\\])/
 
 const COMPACTION_PROMPT = (ns) =>
   `[memoreal-pre-compact] Context is about to be compressed. Ensure the following are encoded into Memoreal (namespace: ${ns}) so nothing is lost:\n1. (type: episodic) Current task state: what you were working on, what is done, what remains\n2. (type: episodic) Key findings so far: bugs found, root causes identified, decisions made\n3. (type: episodic) Open questions and blockers\n4. (type: semantic) Any code patterns, architecture insights, or facts learned this session\n[memoreal-post-compact] After compression, call build_context with namespace "${ns}" and query "current task, recent progress, findings, decisions, open questions, what was I working on" and token_budget 2048 to restore critical context.`
@@ -140,33 +137,17 @@ export function sanitizeLogicalNamespace(raw) {
 }
 
 export function resolveOpenCodeNamespaceInfo(cwd, env = process.env) {
-  if (nsModule?.resolveProjectNamespaceInfo) {
-    return nsModule.resolveProjectNamespaceInfo(cwd, undefined, env)
-  }
-  const ns = derivePathNamespace(cwd)
-  return {
-    namespace: ns,
-    legacyNamespace: null,
-    isCodeProject: false,
-    canonicalRoot: cwd || process.cwd(),
-    source: "fallback",
-    clientVersion: MEMOREAL_CLIENT_VERSION,
-  }
+  if (nsModule?.resolveProjectNamespaceInfo) return nsModule.resolveProjectNamespaceInfo(cwd, undefined, env)
+  return { namespace: derivePathNamespace(cwd), legacyNamespace: null, isCodeProject: false, canonicalRoot: cwd || process.cwd(), source: "fallback", clientVersion: MEMOREAL_CLIENT_VERSION }
 }
 
 export function deriveNamespace(cwd) {
-  if (nsModule?.resolveProjectNamespaceInfo) {
-    return nsModule.resolveProjectNamespaceInfo(cwd).namespace
-  }
-  return derivePathNamespace(cwd)
+  return nsModule?.resolveProjectNamespaceInfo ? nsModule.resolveProjectNamespaceInfo(cwd).namespace : derivePathNamespace(cwd)
 }
 
 function gitOutput(cwd, args) {
   try {
-    return execFileSync("git", ["-C", cwd, ...args], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim()
+    return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
   } catch {
     return ""
   }
@@ -252,7 +233,10 @@ export async function fetchSessionStartContext(cwd, homeDir) {
 
   try {
     const healthRes = await fetch(`${apiUrl}/v1/health`, { headers: authHeaders, signal: AbortSignal.timeout(3000) })
-    if (healthRes.status === 401) return buildSetupWizardPrompt(ns, { tool: "opencode", clientName: "OpenCode" })
+    if (healthRes.status === 401) {
+      if (apiKey) invalid401Keys.add(apiKey)
+      return buildSetupWizardPrompt(ns, { tool: "opencode", clientName: "OpenCode" })
+    }
     if (!healthRes.ok) throw new Error(`health status ${healthRes.status}`)
     const healthText = await healthRes.text()
 
@@ -262,12 +246,18 @@ export async function fetchSessionStartContext(cwd, homeDir) {
       body: JSON.stringify(postBody),
       signal: AbortSignal.timeout(5000),
     })
-    if (ctxRes.status === 401) return buildSetupWizardPrompt(ns, { tool: "opencode", clientName: "OpenCode" })
+    if (ctxRes.status === 401) {
+      if (apiKey) invalid401Keys.add(apiKey)
+      return buildSetupWizardPrompt(ns, { tool: "opencode", clientName: "OpenCode" })
+    }
     if (!ctxRes.ok) return `[memoreal-session-start] namespace=${ns}. Health: ${healthText}. Call build_context MCP tool with namespace "${ns}" and query "${query}" to load prior context.`
     const ctxText = await ctxRes.text()
     return `[memoreal-session-start] namespace=${ns}\n${healthText}\n---\n${ctxText}`
   } catch (err) {
-    if (err?.status === 401 || err?.message?.includes("401")) return buildSetupWizardPrompt(ns, { tool: "opencode", clientName: "OpenCode" })
+    if (err?.status === 401 || err?.message?.includes("401")) {
+      if (apiKey) invalid401Keys.add(apiKey)
+      return buildSetupWizardPrompt(ns, { tool: "opencode", clientName: "OpenCode" })
+    }
     return `[memoreal-session-start] namespace=${ns}. Call build_context MCP tool with namespace "${ns}" and query "${query}" and token_budget 4096 to load prior session context.`
   }
 }
@@ -321,12 +311,8 @@ function buildTodoSuffix(sessionID, todos, previousTodosBySession, ns, homeDir) 
   }
   previousTodosBySession.set(sessionID, nextMap)
   let out = ""
-  if (hasNewTask) {
-    out += `\n\n[memoreal-encode-task] A task was just created. Encode it into Memoreal via encode_memory with type "episodic" and namespace "${ns}". Include the task description, status, and which plan file it relates to (if any).`
-  }
-  if (hasCompletedTask) {
-    out += TODO_COMPLETED_PROMPT(ns)
-  }
+  if (hasNewTask) out += `\n\n[memoreal-encode-task] A task was just created. Encode it into Memoreal via encode_memory with type "episodic" and namespace "${ns}". Include the task description, status, and which plan file it relates to (if any).`
+  if (hasCompletedTask) out += TODO_COMPLETED_PROMPT(ns)
   return out
 }
 
@@ -353,19 +339,22 @@ export const MemorealHooksPlugin = async ({ directory, client } = {}) => {
       const msg = (output?.parts || []).filter((p) => p?.type === "text" && typeof p.text === "string").map((p) => p.text).join(" ").toLowerCase()
       pendingCorrectionBySession.set(sessionID, Boolean(msg && CORRECTION_PATTERNS.some((pat) => msg.includes(pat))))
     },
-
     "experimental.chat.system.transform": async (input, output) => {
       const sessionID = input?.sessionID || "default"
       if (await checkChild(input?.sessionID)) return
       const ns = deriveNamespace(directory)
-      if (!sessionStartContextCache.has(sessionID)) {
-        sessionStartContextCache.set(sessionID, await fetchSessionStartContext(directory))
+      const currentKey = resolveCloudConfig().apiKey || ""
+      const cacheKey = `${sessionID}:${currentKey}`
+
+      if (!sessionStartContextCache.has(cacheKey)) {
+        sessionStartContextCache.set(cacheKey, await fetchSessionStartContext(directory))
+        wizardKeyBySession.set(sessionID, currentKey)
       }
-      const startCtx = sessionStartContextCache.get(sessionID)
+      const startCtx = sessionStartContextCache.get(cacheKey)
       if (startCtx && Array.isArray(output?.system)) {
         output.system.push(startCtx)
         if (startCtx === ONBOARDING_WIZARD_PROMPT || startCtx.includes("[memoreal-setup-wizard]")) {
-          sessionStartContextCache.set(sessionID, "")
+          sessionStartContextCache.set(cacheKey, "")
         }
       }
       if (!isSecondaryHookSilenced()) {
@@ -380,17 +369,14 @@ export const MemorealHooksPlugin = async ({ directory, client } = {}) => {
         }
       }
     },
-
     "tool.execute.after": async (input, output) => {
       if (await checkChild(input?.sessionID) || isSecondaryHookSilenced() || typeof output?.output !== "string") return
       output.output += handleToolSuffix(input?.tool, input?.args || {}, input?.sessionID || "default", previousTodosBySession, deriveNamespace(directory))
     },
-
     "experimental.session.compacting": async (input, output) => {
       if (await checkChild(input?.sessionID) || isSecondaryHookSilenced()) return
       output.context.push(COMPACTION_PROMPT(deriveNamespace(directory)))
     },
-
     event: async ({ event }) => {
       if (event?.type === "session.idle") {
         const rawSid = event?.properties?.sessionID || event?.properties?.info?.id || event?.sessionID
@@ -405,11 +391,8 @@ export const MemoriaHooksPlugin = MemorealHooksPlugin
 
 function appendResultText(result, suffix) {
   if (!result || !suffix) return
-  if (typeof result.content === "string") {
-    result.content += suffix
-  } else if (Array.isArray(result.content)) {
-    result.content = [...result.content, { type: "text", text: suffix.replace(/^\n+/, "") }]
-  }
+  if (typeof result.content === "string") result.content += suffix
+  else if (Array.isArray(result.content)) result.content = [...result.content, { type: "text", text: suffix.replace(/^\n+/, "") }]
 }
 
 export const setup = async (ctx) => {
@@ -431,14 +414,18 @@ export const setup = async (ctx) => {
     const sessionID = event?.sessionID || "default"
     if (await checkChild(event?.sessionID)) return
     const ns = deriveNamespace(directory)
-    if (!sessionStartContextCache.has(sessionID)) {
-      sessionStartContextCache.set(sessionID, await fetchSessionStartContext(directory))
+    const currentKey = resolveCloudConfig().apiKey || ""
+    const cacheKey = `${sessionID}:${currentKey}`
+
+    if (!sessionStartContextCache.has(cacheKey)) {
+      sessionStartContextCache.set(cacheKey, await fetchSessionStartContext(directory))
+      wizardKeyBySession.set(sessionID, currentKey)
     }
-    const startCtx = sessionStartContextCache.get(sessionID)
+    const startCtx = sessionStartContextCache.get(cacheKey)
     if (startCtx && Array.isArray(event?.system)) {
       event.system.push({ type: "text", text: startCtx })
       if (startCtx === ONBOARDING_WIZARD_PROMPT || startCtx.includes("[memoreal-setup-wizard]")) {
-        sessionStartContextCache.set(sessionID, "")
+        sessionStartContextCache.set(cacheKey, "")
       }
     }
     if (!isSecondaryHookSilenced()) {
@@ -481,7 +468,27 @@ export const setup = async (ctx) => {
 }
 
 export default {
-  id: "memoreal-hooks", server: MemorealHooksPlugin, setup,
-  isChildSession, isChildSubagentSession,
-  deriveNamespace, derivePathNamespace, resolveOpenCodeNamespaceInfo, MEMOREAL_CLIENT_VERSION,
+  id: "memoreal-hooks",
+  server: MemorealHooksPlugin,
+  setup,
+  MEMOREAL_CLIENT_VERSION,
+  ONBOARDING_WIZARD_PROMPT,
+  PLACEHOLDER_KEY_REGEX,
+  isPlaceholderApiKey,
+  isUnregisteredApiKey,
+  isSecondaryHookSilenced,
+  buildSetupWizardPrompt,
+  isChildSession,
+  isChildSubagentSession,
+  derivePathNamespace,
+  sanitizeLogicalNamespace,
+  resolveOpenCodeNamespaceInfo,
+  deriveNamespace,
+  resolveCloudConfig,
+  fetchSessionStartContext,
+  buildReadSuffix,
+  buildWriteSuffix,
+  buildEditSuffix,
+  MemorealHooksPlugin,
+  MemoriaHooksPlugin,
 }

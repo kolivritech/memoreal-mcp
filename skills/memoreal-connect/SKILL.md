@@ -101,7 +101,16 @@ PARSED=$(node -e '
     console.error("Device auth initialization failed:", p.error || "unknown response");
     process.exit(1);
   }
-  const vComplete = p.verification_uri_complete || (p.verification_uri + "?user_code=" + encodeURIComponent(p.user_code || ""));
+  if (!/^[A-Za-z0-9_.-]+$/.test(p.device_code)) {
+    console.error("Invalid device_code format received");
+    process.exit(1);
+  }
+  const rawUri = p.verification_uri_complete || (p.user_code ? (p.verification_uri + (p.verification_uri.includes("?") ? "&" : "?") + "user_code=" + encodeURIComponent(p.user_code)) : p.verification_uri);
+  if (!rawUri || !/^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)(:|\/|$))/i.test(rawUri) || /[\s"'\`;&|\\<>]/.test(rawUri)) {
+    console.error("Invalid or unsafe verification URI received");
+    process.exit(1);
+  }
+  const vComplete = rawUri;
   console.log([
     p.device_code,
     p.user_code || "",
@@ -117,11 +126,16 @@ IFS=$'\t' read -r DEVICE_CODE USER_CODE VERIFY_URI VERIFY_COMPLETE INTERVAL EXPI
 # Save temporary session metadata (mode 0600)
 node -e '
   const fs = require("fs");
+  const deviceCode = process.argv[2];
+  const vComplete = process.argv[5];
+  if (!/^[A-Za-z0-9_.-]+$/.test(deviceCode) || !/^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)(:|\/|$))/i.test(vComplete) || /[\s"'\`;&|\\<>]/.test(vComplete)) {
+    process.exit(1);
+  }
   fs.writeFileSync(process.argv[1], JSON.stringify({
-    device_code: process.argv[2],
+    device_code: deviceCode,
     user_code: process.argv[3],
     verification_uri: process.argv[4],
-    verification_uri_complete: process.argv[5],
+    verification_uri_complete: vComplete,
     started_at: Date.now()
   }), { mode: 0o600 });
 ' "$AUTH_FILE" "$DEVICE_CODE" "$USER_CODE" "$VERIFY_URI" "$VERIFY_COMPLETE"
@@ -157,7 +171,10 @@ while [ "$(date +%s)" -lt "$EXPIRES_AT" ]; do
   STATUS=$(node -e '
     try {
       const p = JSON.parse(process.argv[1]);
-      if (p.status === "connected" || p.status === "authorized" || p.api_key) {
+      const key = p.api_key || p.key;
+      const isPlaceholder = (k) => !k || /^mem_dev_your_key_here$|^mem_dev_\.\.\.$|^your_api_key/i.test(k) || /^<.*>$/.test(k);
+      const isValidKey = (k) => typeof k === "string" && /^[A-Za-z0-9_.-]+$/.test(k) && !isPlaceholder(k);
+      if ((p.status === "connected" || p.status === "authorized" || key) && isValidKey(key)) {
         process.stdout.write("SUCCESS");
       } else if (p.status === "slow_down") {
         process.stdout.write("SLOW_DOWN");
@@ -177,8 +194,12 @@ while [ "$(date +%s)" -lt "$EXPIRES_AT" ]; do
       const fs = require("fs");
       const path = require("path");
       const p = JSON.parse(process.argv[1]);
-      const key = p.api_key;
-      if (!key) process.exit(1);
+      const key = p.api_key || p.key;
+      const isPlaceholder = (k) => !k || /^mem_dev_your_key_here$|^mem_dev_\.\.\.$|^your_api_key/i.test(k) || /^<.*>$/.test(k);
+      if (!key || typeof key !== "string" || !/^[A-Za-z0-9_.-]+$/.test(key) || isPlaceholder(key)) {
+        console.error("Invalid or placeholder API key received");
+        process.exit(1);
+      }
       const apiUrl = process.argv[2];
       const memorealDir = process.argv[3];
       const memoriaDir = process.argv[4];
@@ -199,8 +220,9 @@ while [ "$(date +%s)" -lt "$EXPIRES_AT" ]; do
     node -e '
       const { execSync } = require("child_process");
       const p = JSON.parse(process.argv[1]);
-      const key = p.api_key;
-      if (key) {
+      const key = p.api_key || p.key;
+      const isPlaceholder = (k) => !k || /^mem_dev_your_key_here$|^mem_dev_\.\.\.$|^your_api_key/i.test(k) || /^<.*>$/.test(k);
+      if (key && typeof key === "string" && /^[A-Za-z0-9_.-]+$/.test(key) && !isPlaceholder(key)) {
         try {
           execSync("npx -y @kolivri/memoreal-mcp setup --key " + JSON.stringify(key) + " --no-bootstrap", { stdio: "ignore" });
         } catch (_) {}

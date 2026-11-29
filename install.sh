@@ -13,14 +13,17 @@ OPENCODE_JSON="$OPENCODE_DIR/opencode.json"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 is_placeholder_key() {
-  case "$1" in
-    ""|mem_dev_your_key_here*|mem_dev_...*|mem_dev_\<*\>|your_api_key*|\<*\>|YOUR_API_KEY*|TODO*|xxx*|XXX*|replace_with_your_key*)
+  local lower
+  lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$lower" in
+    ""|mem_dev_your_key_here*|mem_dev_...*|your_api_key*|todo*|xxx*|replace_with_your_key*)
       return 0
       ;;
-    *)
-      return 1
-      ;;
   esac
+  if printf '%s' "$lower" | grep -Eq '^<[a-z0-9_.-]+>$'; then
+    return 0
+  fi
+  return 1
 }
 
 has_jq() {
@@ -98,9 +101,16 @@ if [ -t 0 ] && [ -t 1 ] && [ "${MEMOREAL_NONINTERACTIVE:-0}" != "1" ] && [ "${ME
     1)
       echo ""
       echo "Initiating device pairing with $MEMOREAL_API_URL..."
+      CURL_FLAGS=(--connect-timeout 10 -m 30)
+      case "$MEMOREAL_API_URL" in
+        https://*)
+          CURL_FLAGS=(--proto =https --tlsv1.2 --connect-timeout 10 -m 30)
+          ;;
+      esac
+
       START_RESP=""
       if command -v curl >/dev/null 2>&1; then
-        START_RESP="$(curl -sS -X POST "$MEMOREAL_API_URL/v1/auth/device/start" \
+        START_RESP="$(curl -sS "${CURL_FLAGS[@]}" -X POST "$MEMOREAL_API_URL/v1/auth/device/start" \
           -H "Content-Type: application/json" \
           -d '{"client_name":"install.sh"}' 2>/dev/null || true)"
       fi
@@ -130,63 +140,77 @@ if [ -t 0 ] && [ -t 1 ] && [ "${MEMOREAL_NONINTERACTIVE:-0}" != "1" ] && [ "${ME
         DEV_INTERVAL="${DEV_INTERVAL:-5}"
         DEV_EXPIRES="${DEV_EXPIRES:-300}"
 
-        echo ""
-        if [ -n "$DEV_USER_CODE" ]; then
-          echo "  One-time code:  $DEV_USER_CODE"
-        fi
-        echo "  Authorize at:   $DEV_URI"
-        echo ""
+        if [ -z "$DEV_CODE" ] || ! printf '%s' "$DEV_CODE" | grep -Eq '^[A-Za-z0-9_.-]+$'; then
+          echo "  Invalid device authorization response. Skipping browser flow."
+        else
+          echo ""
+          if [ -n "$DEV_USER_CODE" ]; then
+            echo "  One-time code:  $DEV_USER_CODE"
+          fi
+          echo "  Authorize at:   $DEV_URI"
+          echo ""
 
-        if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
-          open "$DEV_URI" 2>/dev/null || true
-        elif command -v xdg-open >/dev/null 2>&1; then
-          xdg-open "$DEV_URI" 2>/dev/null || true
-        elif command -v rundll32.exe >/dev/null 2>&1; then
-          rundll32.exe url.dll,FileProtocolHandler "$DEV_URI" 2>/dev/null || true
-        fi
-
-        echo "Waiting for authorization in browser (Ctrl+C to skip)..."
-        ELAPSED=0
-        while [ "$ELAPSED" -lt "$DEV_EXPIRES" ]; do
-          sleep "$DEV_INTERVAL"
-          ELAPSED=$((ELAPSED + DEV_INTERVAL))
-          POLL_RESP="$(curl -sS -X POST "$MEMOREAL_API_URL/v1/auth/device/poll" \
-            -H "Content-Type: application/json" \
-            -d "{\"device_code\":\"$DEV_CODE\"}" 2>/dev/null || true)"
-
-          POLL_KEY=""
-          POLL_STATUS=""
-          if [ -n "$POLL_RESP" ]; then
-            if command -v node >/dev/null 2>&1; then
-              POLL_KEY="$(node -e '
-                try {
-                  const d = JSON.parse(process.argv[1]);
-                  console.log(d.api_key || d.token || "");
-                } catch(e) {}
-              ' "$POLL_RESP" 2>/dev/null || true)"
-              POLL_STATUS="$(node -e '
-                try {
-                  const d = JSON.parse(process.argv[1]);
-                  console.log(d.error || d.status || "");
-                } catch(e) {}
-              ' "$POLL_RESP" 2>/dev/null || true)"
-            elif has_jq; then
-              POLL_KEY="$(printf '%s' "$POLL_RESP" | jq -r '(.api_key // .token // empty)' 2>/dev/null || true)"
-              POLL_STATUS="$(printf '%s' "$POLL_RESP" | jq -r '(.error // .status // empty)' 2>/dev/null || true)"
+          if [ "${MEMOREAL_SKIP_BROWSER_OPEN:-0}" != "1" ] && [ "${MEMORIA_SKIP_BROWSER_OPEN:-0}" != "1" ]; then
+            if printf '%s' "$DEV_URI" | grep -Eq '^(https://|http://localhost|http://127\.0\.0\.1)' && ! printf '%s' "$DEV_URI" | grep -Eq '[[:space:];&|`$()<>]'; then
+              if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+                open "$DEV_URI" 2>/dev/null || true
+              elif command -v xdg-open >/dev/null 2>&1; then
+                xdg-open "$DEV_URI" 2>/dev/null || true
+              elif command -v rundll32.exe >/dev/null 2>&1; then
+                rundll32.exe url.dll,FileProtocolHandler "$DEV_URI" 2>/dev/null || true
+              fi
             fi
           fi
 
-          if [ -n "$POLL_KEY" ]; then
-            MEMOREAL_API_KEY="$POLL_KEY"
-            echo "  Successfully authorized via browser!"
-            break
-          fi
+          echo "Waiting for authorization in browser (Ctrl+C to skip)..."
+          ELAPSED=0
+          while [ "$ELAPSED" -lt "$DEV_EXPIRES" ]; do
+            sleep "$DEV_INTERVAL"
+            ELAPSED=$((ELAPSED + DEV_INTERVAL))
+            POLL_RESP="$(curl -sS "${CURL_FLAGS[@]}" -X POST "$MEMOREAL_API_URL/v1/auth/device/poll" \
+              -H "Content-Type: application/json" \
+              -d "{\"device_code\":\"$DEV_CODE\"}" 2>/dev/null || true)"
 
-          if [ "$POLL_STATUS" = "expired_token" ] || [ "$POLL_STATUS" = "access_denied" ]; then
-            echo "  Device authorization $POLL_STATUS. Skipping."
-            break
-          fi
-        done
+            POLL_KEY=""
+            POLL_STATUS=""
+            if [ -n "$POLL_RESP" ]; then
+              if command -v node >/dev/null 2>&1; then
+                POLL_KEY="$(node -e '
+                  try {
+                    const d = JSON.parse(process.argv[1]);
+                    console.log(d.api_key || d.token || "");
+                  } catch(e) {}
+                ' "$POLL_RESP" 2>/dev/null || true)"
+                POLL_STATUS="$(node -e '
+                  try {
+                    const d = JSON.parse(process.argv[1]);
+                    console.log(d.error || d.status || "");
+                  } catch(e) {}
+                ' "$POLL_RESP" 2>/dev/null || true)"
+              elif has_jq; then
+                POLL_KEY="$(printf '%s' "$POLL_RESP" | jq -r '(.api_key // .token // empty)' 2>/dev/null || true)"
+                POLL_STATUS="$(printf '%s' "$POLL_RESP" | jq -r '(.error // .status // empty)' 2>/dev/null || true)"
+              fi
+            fi
+
+            POLL_STATUS_LOWER="$(printf '%s' "$POLL_STATUS" | tr '[:upper:]' '[:lower:]')"
+            case "$POLL_STATUS_LOWER" in
+              denied|expired|access_denied|expired_token)
+                echo "  Device authorization $POLL_STATUS. Skipping."
+                break
+                ;;
+            esac
+
+            if [ -n "$POLL_KEY" ]; then
+              if printf '%s' "$POLL_KEY" | grep -Eq '^[A-Za-z0-9_.-]+$' && ! is_placeholder_key "$POLL_KEY"; then
+                MEMOREAL_API_KEY="$POLL_KEY"
+                MEMORIA_API_KEY="$POLL_KEY"
+                echo "  Successfully authorized via browser!"
+                break
+              fi
+            fi
+          done
+        fi
       else
         echo "  Could not reach authorization endpoint. Skipping browser flow."
       fi
@@ -199,21 +223,25 @@ if [ -t 0 ] && [ -t 1 ] && [ "${MEMOREAL_NONINTERACTIVE:-0}" != "1" ] && [ "${ME
       stty echo 2>/dev/null || true
       printf "\n"
       PASTED_KEY="$(printf '%s' "$PASTED_KEY" | tr -d '\r\n ')"
-      if [ -n "$PASTED_KEY" ]; then
-        if printf '%s' "$PASTED_KEY" | grep -Eq '[;&|`$()]'; then
-          echo "Error: Invalid MEMOREAL_KEY format (only alphanumeric, '_', '.', '-' allowed)." >&2
-          exit 1
-        fi
-        if is_placeholder_key "$PASTED_KEY"; then
-          echo "Placeholder key ignored."
-        elif printf '%s' "$PASTED_KEY" | grep -Eq '^[A-Za-z0-9_.-]+$'; then
-          MEMOREAL_API_KEY="$PASTED_KEY"
-          echo "API key set."
-        else
-          echo "Error: Invalid MEMOREAL_KEY format (only alphanumeric, '_', '.', '-' allowed)." >&2
-          exit 1
-        fi
+      if [ -z "$PASTED_KEY" ]; then
+        echo "Error: Invalid MEMOREAL_KEY format (only alphanumeric, '_', '.', '-' allowed)." >&2
+        exit 1
       fi
+      if printf '%s' "$PASTED_KEY" | grep -Eq '[;&|`$()]'; then
+        echo "Error: Invalid MEMOREAL_KEY format (only alphanumeric, '_', '.', '-' allowed)." >&2
+        exit 1
+      fi
+      if is_placeholder_key "$PASTED_KEY"; then
+        echo "Error: Placeholder key detected. Please provide a valid API key." >&2
+        exit 1
+      fi
+      if ! printf '%s' "$PASTED_KEY" | grep -Eq '^[A-Za-z0-9_.-]+$'; then
+        echo "Error: Invalid MEMOREAL_KEY format (only alphanumeric, '_', '.', '-' allowed)." >&2
+        exit 1
+      fi
+      MEMOREAL_API_KEY="$PASTED_KEY"
+      MEMORIA_API_KEY="$PASTED_KEY"
+      echo "API key set."
       ;;
     3|*)
       echo ""
@@ -232,9 +260,9 @@ echo ""
 echo "Cloud API:  $MEMOREAL_API_URL"
 echo "Cloud MCP:  $MEMOREAL_URL"
 if [ -n "$MEMOREAL_API_KEY" ]; then
-  echo "API Key:    ${MEMOREAL_API_KEY:0:12}..."
+  echo "API Key:    (configured — saved to config.env, mode 0600)"
 else
-  echo "API Key:    (not set — pass MEMOREAL_KEY=mem_dev_... to authenticate)"
+  echo "API Key:    (not set — In-Chat Setup Wizard will run in Claude Code / OpenCode)"
 fi
 echo ""
 
@@ -333,7 +361,7 @@ if [ "${MEMOREAL_SKIP_CLAUDE_CLI:-${MEMORIA_SKIP_CLAUDE_CLI:-0}}" != "1" ] && co
 else
   echo "  'claude' CLI skipped or not found. Register manually:"
   if [ -n "$MEMOREAL_API_KEY" ]; then
-    echo "    claude mcp add -s user --transport http memoreal $MEMOREAL_URL --header \"Authorization: Bearer $MEMOREAL_API_KEY\""
+    echo "    claude mcp add -s user --transport http memoreal $MEMOREAL_URL --header \"Authorization: Bearer \$MEMOREAL_API_KEY\""
   else
     echo "    claude mcp add -s user --transport http memoreal $MEMOREAL_URL"
   fi
@@ -457,8 +485,14 @@ upsert_opencode_json() {
       cp "$OPENCODE_JSON" "$OPENCODE_JSON.bak"
       jq --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '
         .mcp //= {} |
-        .mcp.memoreal = ((.mcp.memoreal // {}) + { "type": "remote", "url": $url, "enabled": true } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end)) |
-        .mcp.memoria = ((.mcp.memoria // {}) + { "type": "remote", "url": $url, "enabled": true } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
+        .mcp.memoreal = (
+          ((.mcp.memoreal // {}) + { "type": "remote", "url": $url, "enabled": true })
+          | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
+        ) |
+        .mcp.memoria = (
+          ((.mcp.memoria // {}) + { "type": "remote", "url": $url, "enabled": true })
+          | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
+        )
       ' "$OPENCODE_JSON.bak" > "$tmp" && mv "$tmp" "$OPENCODE_JSON"
     else
       jq -n --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '{
@@ -480,10 +514,16 @@ upsert_opencode_json() {
         try { doc = JSON.parse(fs.readFileSync(file, "utf8")); } catch(e) {}
       }
       doc.mcp = doc.mcp || {};
-      const entry = { type: "remote", url, enabled: true };
-      if (key) entry.headers = { Authorization: "Bearer " + key };
-      doc.mcp.memoreal = Object.assign({}, doc.mcp.memoreal || {}, entry);
-      doc.mcp.memoria = Object.assign({}, doc.mcp.memoria || {}, entry);
+      const base = { type: "remote", url, enabled: true };
+      doc.mcp.memoreal = Object.assign({}, doc.mcp.memoreal || {}, base);
+      doc.mcp.memoria = Object.assign({}, doc.mcp.memoria || {}, base);
+      if (key) {
+        doc.mcp.memoreal.headers = { Authorization: "Bearer " + key };
+        doc.mcp.memoria.headers = { Authorization: "Bearer " + key };
+      } else {
+        delete doc.mcp.memoreal.headers;
+        delete doc.mcp.memoria.headers;
+      }
       fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
     ' "$OPENCODE_JSON" "$MEMOREAL_URL" "$MEMOREAL_API_KEY"
   fi
@@ -502,8 +542,14 @@ upsert_mcp_servers_json() {
       cp "$TARGET_JSON" "$TARGET_JSON.bak"
       jq --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '
         .mcpServers //= {} |
-        .mcpServers.memoreal = ({ "type": "http", "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end)) |
-        .mcpServers.memoria = ({ "type": "http", "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
+        .mcpServers.memoreal = (
+          ((.mcpServers.memoreal // {}) + { "type": "http", "url": $url })
+          | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
+        ) |
+        .mcpServers.memoria = (
+          ((.mcpServers.memoria // {}) + { "type": "http", "url": $url })
+          | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
+        )
       ' "$TARGET_JSON.bak" > "$tmp" && mv "$tmp" "$TARGET_JSON"
       echo "  Updated $LABEL MCP config in $TARGET_JSON"
     else
@@ -526,10 +572,16 @@ upsert_mcp_servers_json() {
         try { doc = JSON.parse(fs.readFileSync(file, "utf8")); } catch(e) {}
       }
       doc.mcpServers = doc.mcpServers || {};
-      const entry = { type: "http", url };
-      if (key) entry.headers = { Authorization: "Bearer " + key };
-      doc.mcpServers.memoreal = Object.assign({}, doc.mcpServers.memoreal || {}, entry);
-      doc.mcpServers.memoria = Object.assign({}, doc.mcpServers.memoria || {}, entry);
+      const base = { type: "http", url };
+      doc.mcpServers.memoreal = Object.assign({}, doc.mcpServers.memoreal || {}, base);
+      doc.mcpServers.memoria = Object.assign({}, doc.mcpServers.memoria || {}, base);
+      if (key) {
+        doc.mcpServers.memoreal.headers = { Authorization: "Bearer " + key };
+        doc.mcpServers.memoria.headers = { Authorization: "Bearer " + key };
+      } else {
+        delete doc.mcpServers.memoreal.headers;
+        delete doc.mcpServers.memoria.headers;
+      }
       fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
     ' "$TARGET_JSON" "$MEMOREAL_URL" "$MEMOREAL_API_KEY"
     echo "  Configured $LABEL MCP in $TARGET_JSON"
@@ -585,8 +637,14 @@ upsert_zed_json() {
       cp "$TARGET_JSON" "$TARGET_JSON.bak"
       jq --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '
         .context_servers //= {} |
-        .context_servers.memoreal = ({ "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end)) |
-        .context_servers.memoria = ({ "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
+        .context_servers.memoreal = (
+          ((.context_servers.memoreal // {}) + { "url": $url })
+          | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
+        ) |
+        .context_servers.memoria = (
+          ((.context_servers.memoria // {}) + { "url": $url })
+          | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
+        )
       ' "$TARGET_JSON.bak" > "$tmp" 2>/dev/null && mv "$tmp" "$TARGET_JSON" || cp "$TARGET_JSON.bak" "$TARGET_JSON"
       echo "  Updated Zed MCP config in $TARGET_JSON"
     else
@@ -609,10 +667,16 @@ upsert_zed_json() {
         try { doc = JSON.parse(fs.readFileSync(file, "utf8")); } catch(e) {}
       }
       doc.context_servers = doc.context_servers || {};
-      const entry = { url };
-      if (key) entry.headers = { Authorization: "Bearer " + key };
-      doc.context_servers.memoreal = Object.assign({}, doc.context_servers.memoreal || {}, entry);
-      doc.context_servers.memoria = Object.assign({}, doc.context_servers.memoria || {}, entry);
+      const base = { url };
+      doc.context_servers.memoreal = Object.assign({}, doc.context_servers.memoreal || {}, base);
+      doc.context_servers.memoria = Object.assign({}, doc.context_servers.memoria || {}, base);
+      if (key) {
+        doc.context_servers.memoreal.headers = { Authorization: "Bearer " + key };
+        doc.context_servers.memoria.headers = { Authorization: "Bearer " + key };
+      } else {
+        delete doc.context_servers.memoreal.headers;
+        delete doc.context_servers.memoria.headers;
+      }
       fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
     ' "$TARGET_JSON" "$MEMOREAL_URL" "$MEMOREAL_API_KEY"
     echo "  Configured Zed MCP in $TARGET_JSON"
@@ -719,7 +783,10 @@ echo "  Cloud MCP: $MEMOREAL_URL"
 echo "  Clients:   Claude Code, Cursor, Windsurf, OpenCode, Claude Desktop, Codex CLI, Gemini CLI, VS Code, Zed, Cline, Roo Code, Kilo Code, Continue, Goose, Amp"
 echo "  Config:    $CONFIG_ENV (fallback: $LEGACY_CONFIG_ENV)"
 echo "  Hooks:     $SETTINGS_JSON & $OPENCODE_DIR/plugins/memoreal-hooks.js"
-echo "  Commands:  /memoreal-sync, /memoreal-sync-code, /memoreal-wrap-up, /memoreal-doctor (aliases: /memoria-*)"
+echo "  Commands:  /memoreal-connect, /memoreal-sync, /memoreal-sync-code, /memoreal-wrap-up, /memoreal-doctor (aliases: /memoria-*)"
+if [ -z "$MEMOREAL_API_KEY" ]; then
+  echo "  Wizard:    Unregistered — run /memoreal-connect or click the In-Chat Setup Wizard to activate 1,000 free calls"
+fi
 echo ""
 echo "Restart your AI coding client to activate."
 echo ""

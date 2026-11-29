@@ -140,7 +140,7 @@ const WIZARD_PROMPT =
   '[memoreal-session-start] Memoreal Cloud is not yet connected.\n' +
   '[memoreal-setup-wizard] Drive the 3-Click Interactive In-Chat Wizard using AskUserQuestion (Claude Code) or question (OpenCode & Cursor):\n' +
   '- Step 1: Present choice card "Connect in 1 Click via Google / Browser (Recommended)" vs "Skip for this session".\n' +
-  '- Step 2: Call connect_account({ action: "start" }) and present clickable https://memoreal.kolivri.com/connect?code=XXXX-YYYY link with "I clicked Authorize — Verify" card (calling connect_account({ action: "status" })).\n' +
+  '- Step 2: Call connect_account({ action: "start", tool: "claude-code", client_name: "Claude Code" }) and present clickable https://memoreal.kolivri.com/connect?tool=claude-code (https://memoreal.kolivri.com/connect?code=XXXX-YYYY) link with "I clicked Authorize — Verify" card (calling connect_account({ action: "status" })).\n' +
   '- Step 3: Once connected, present choice card "Yes — Index repo now (Recommended)" vs "Later".\n' +
   'Never ask the user to paste a raw API key into chat.'
 
