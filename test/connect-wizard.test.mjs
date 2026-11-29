@@ -137,7 +137,7 @@ function runCliProcess(args, { env = {}, input = '' } = {}) {
   });
 }
 
-describe('WS-5: End-to-End Connect Wizard, Hot-Reload, CLI & Quiet-Hooks Suite', () => {
+describe('End-to-End Connect Wizard, Hot-Reload, CLI & Quiet-Hooks Suite', () => {
   let mockServer;
   let mockUrl;
   let mockState;
@@ -148,6 +148,8 @@ describe('WS-5: End-to-End Connect Wizard, Hot-Reload, CLI & Quiet-Hooks Suite',
       pollRequests: [],
       healthRequests: [],
       mcpRequests: [],
+      importRequests: [],
+      batchRequests: [],
       pollCount: 0,
       customPollQueue: [],
       return401ForMcp: false,
@@ -230,6 +232,26 @@ describe('WS-5: End-to-End Connect Wizard, Hot-Reload, CLI & Quiet-Hooks Suite',
           return;
         }
 
+        if (urlPath === '/v1/memories/import') {
+          mockState.importRequests.push({ headers: req.headers, body });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, id: 'imported_mem_123' }));
+          return;
+        }
+
+        if (urlPath === '/v1/memories/batch') {
+          mockState.batchRequests.push({ headers: req.headers, body });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              ids: (body.memories || []).map((_, i) => `batch_${i}`),
+              encoded: (body.memories || []).length,
+            })
+          );
+          return;
+        }
+
         if (urlPath === '/v1/mcp') {
           mockState.mcpRequests.push({ headers: req.headers, body });
           if (mockState.return401ForMcp) {
@@ -289,6 +311,8 @@ describe('WS-5: End-to-End Connect Wizard, Hot-Reload, CLI & Quiet-Hooks Suite',
     mockState.pollRequests = [];
     mockState.healthRequests = [];
     mockState.mcpRequests = [];
+    mockState.importRequests = [];
+    mockState.batchRequests = [];
     mockState.pollCount = 0;
     mockState.customPollQueue = [];
     mockState.return401ForMcp = false;
@@ -490,6 +514,30 @@ describe('WS-5: End-to-End Connect Wizard, Hot-Reload, CLI & Quiet-Hooks Suite',
         // Verify malformed .vscode/mcp.json remains untouched
         assert.equal(fs.readFileSync(malformedVscodePath, 'utf8'), '{ invalid json');
         assert.equal(fs.existsSync(malformedVscodePath + '.bak'), false);
+
+        // Verify provisioned agent assets:
+        // .memoreal/bin/memoreal-ns (0o755)
+        const memorealNsPath = path.join(tempHome, '.memoreal', 'bin', 'memoreal-ns');
+        assert.ok(fs.existsSync(memorealNsPath), 'memoreal-ns binary must exist');
+        if (process.platform !== 'win32') {
+          const nsStat = fs.statSync(memorealNsPath);
+          assert.equal(nsStat.mode & 0o777, 0o755, 'memoreal-ns must have 0o755 permissions');
+        }
+
+        // .config/opencode/plugins/memoreal-hooks.js
+        const opencodePluginPath = path.join(tempHome, '.config', 'opencode', 'plugins', 'memoreal-hooks.js');
+        assert.ok(fs.existsSync(opencodePluginPath), 'opencode plugin memoreal-hooks.js must exist');
+
+        // .config/opencode/AGENTS.md
+        const opencodeAgentsPath = path.join(tempHome, '.config', 'opencode', 'AGENTS.md');
+        assert.ok(fs.existsSync(opencodeAgentsPath), 'opencode AGENTS.md must exist');
+        const opencodeAgentsContent = fs.readFileSync(opencodeAgentsPath, 'utf8');
+        assert.ok(opencodeAgentsContent.includes('<!-- memoreal:start -->'));
+        assert.ok(opencodeAgentsContent.includes('<!-- memoreal:end -->'));
+
+        // .cursor/rules/memoreal.mdc
+        const cursorRulePath = path.join(cursorDir, 'rules', 'memoreal.mdc');
+        assert.ok(fs.existsSync(cursorRulePath), '.cursor/rules/memoreal.mdc must exist');
       } finally {
         await client.close();
       }

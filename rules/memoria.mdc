@@ -1,11 +1,14 @@
 ---
 name: memoria-workflow
-description: Backward-compatible alias for Memoreal workflow rules. Use Memoreal MCP tools for deterministic cross-session memory, belief revision, and code intelligence before grepping files blind
+description: Backward-compatible alias for Memoreal workflow rules. Use Memoreal MCP tools (32 deterministic tools) for cross-session memory, belief revision, code intelligence, and cold-start repository bootstrapping before grepping files blind
 alwaysApply: true
 ---
 
 memoria-workflow (canonical: memoreal-workflow):
 
+- On Turn-1 cold-start in a repository, call `bootstrap_project` to index project documentation (`CLAUDE.md`, `AGENTS.md`, etc.) and batch-extract up to 150 symbol definitions from source files into Memoreal.
+- Derive a deterministic project namespace from the repository root path (stripping `/.worktrees/*`, `/.claude/worktrees/*`, `/.opencode/worktrees/*`, replacing `/` with `-`, and omitting any `org:` prefix).
 - At the start of a coding session, call `build_context` with your project `namespace` and a concise task query (and `health` in parallel) to load prior architectural decisions, user rules, and active tasks into Memoreal.
-- Before grepping blind or assuming missing context, call `recall_memories`, `search_code`, or `explain_code`.
+- Before grepping blind or bulk-reading files, use the 32 deterministic Memoreal tools: locate files with `find_file`, inspect callers/call-sites with `find_references`, explore containment maps with `navigate` and `get_hierarchy`, analyze call chains with `call_tree`, check blast radius with `impact` and `downstream_effects`, and query symbols with `search_code` and `explain_code`.
+- For changes and diagnostics, use `diff_risk`, `explain_diff`, `root_cause`, `explain_error`, `test_gaps`, `dead_code`, and `trace_provenance`.
 - Persist durable architectural decisions, bug root causes, and user corrections with `encode_memory` (or `batch_encode` for multiple facts), rate recalled memories with `feedback`, and run `consolidate` at session wrap-up.

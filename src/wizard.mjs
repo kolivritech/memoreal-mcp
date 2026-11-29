@@ -7,7 +7,12 @@ import {
   resolveEffectiveApiUrl,
   saveMemorealConfig,
   configureDetectedIdes,
+  provisionMemorealAgentAssets,
 } from './config-store.mjs';
+import {
+  bootstrapProjectContext,
+  hasProjectMarkers,
+} from './bootstrap.mjs';
 
 export function normalizeClientToolSlug(rawName) {
   if (typeof rawName !== 'string') return '';
@@ -463,6 +468,12 @@ export function createConnectWizardController(options = {}) {
               env,
               preferredTool: toolSlug,
             });
+            provisionMemorealAgentAssets({
+              homeDir,
+              projectDir: options.projectDir,
+              env,
+              preferredTool: toolSlug,
+            });
             const cleanWs = sanitizeWorkspaceMetadata(pollData.workspace);
             state.status = 'connected';
             state.workspace = cleanWs;
@@ -652,6 +663,7 @@ export async function runCliSetupWizard(options = {}) {
   }
 
   let cliBrowser = null;
+  let cliBootstrap = null;
   let cliApiUrl = '';
   let cliKey = '';
   let cliTool = '';
@@ -663,6 +675,10 @@ export async function runCliSetupWizard(options = {}) {
       cliBrowser = true;
     } else if (arg === '--no-browser') {
       cliBrowser = false;
+    } else if (arg === '--no-bootstrap') {
+      cliBootstrap = false;
+    } else if (arg === '--bootstrap') {
+      cliBootstrap = true;
     } else if (arg === '--api-url' || arg === '--url') {
       cliApiUrl = rawArgs[++i] || '';
     } else if (arg.startsWith('--api-url=')) {
@@ -684,10 +700,11 @@ export async function runCliSetupWizard(options = {}) {
 
   if (showHelp) {
     output.write(
-      'Usage: memoreal-mcp setup [options]\n\n' +
+      'Usage: memoreal-mcp setup|init [options]\n\n' +
       'Options:\n' +
       '  --browser           Non-interactive browser OAuth device pairing\n' +
       '  --no-browser        Do not launch browser automatically\n' +
+      '  --no-bootstrap      Skip automatic repo cold-start memory indexing\n' +
       '  --key <api-key>     Configure using an existing Memoreal API key\n' +
       '  --tool <slug>       Preferred IDE tool (cursor, opencode, claude-code, vscode, etc.)\n' +
       '  --api-url <url>     Custom Memoreal Cloud API URL\n' +
@@ -781,6 +798,32 @@ export async function runCliSetupWizard(options = {}) {
       preferredTool: toolSlug,
     });
 
+    const targetProjectDir = options.projectDir ?? (options.homeDir ? options.homeDir : process.cwd());
+    const assets = provisionMemorealAgentAssets({
+      homeDir,
+      projectDir: targetProjectDir,
+      env,
+      preferredTool: toolSlug,
+    });
+
+    let bootstrapResult = null;
+    if (cliBootstrap !== false && hasProjectMarkers(targetProjectDir)) {
+      output.write('Bootstrapping repository context into Memoreal Cloud...\n');
+      try {
+        bootstrapResult = await bootstrapProjectContext({
+          projectDir: targetProjectDir,
+          apiUrl: effectiveApiUrl,
+          apiKey: cleanKey,
+          fetchImpl,
+        });
+        if (bootstrapResult?.success) {
+          output.write(`Indexed ${bootstrapResult.importedCount} documentation files and ${bootstrapResult.symbolsIndexed} code symbols.\n`);
+        }
+      } catch (err) {
+        output.write(`Warning: Repository bootstrap skipped or failed: ${err.message}\n`);
+      }
+    }
+
     let workspace = null;
     if (authRes.ok) {
       workspace = sanitizeWorkspaceMetadata(authRes.data?.workspace);
@@ -796,6 +839,8 @@ export async function runCliSetupWizard(options = {}) {
       configPath: saved.configPath,
       updatedIdes: ides.updated,
       workspace,
+      provisionedAssets: assets?.provisioned || [],
+      bootstrap: bootstrapResult,
     };
   }
 
@@ -899,6 +944,32 @@ export async function runCliSetupWizard(options = {}) {
     preferredTool: toolSlug,
   });
 
+  const targetProjectDir = options.projectDir ?? (options.homeDir ? options.homeDir : process.cwd());
+  const assets = provisionMemorealAgentAssets({
+    homeDir,
+    projectDir: targetProjectDir,
+    env,
+    preferredTool: toolSlug,
+  });
+
+  let bootstrapResult = null;
+  if (cliBootstrap !== false && hasProjectMarkers(targetProjectDir)) {
+    output.write('Bootstrapping repository context into Memoreal Cloud...\n');
+    try {
+      bootstrapResult = await bootstrapProjectContext({
+        projectDir: targetProjectDir,
+        apiUrl: effectiveApiUrl,
+        apiKey: freshKey,
+        fetchImpl,
+      });
+      if (bootstrapResult?.success) {
+        output.write(`Indexed ${bootstrapResult.importedCount} documentation files and ${bootstrapResult.symbolsIndexed} code symbols.\n`);
+      }
+    } catch (err) {
+      output.write(`Warning: Repository bootstrap skipped or failed: ${err.message}\n`);
+    }
+  }
+
   output.write('Verifying connection with Memoreal Cloud...\n');
   try {
     const authRes = await verifyApiKeyAuth(effectiveApiUrl, freshKey, { fetchImpl });
@@ -917,5 +988,7 @@ export async function runCliSetupWizard(options = {}) {
     configPath: saved.configPath,
     updatedIdes: ides.updated,
     workspace,
+    provisionedAssets: assets?.provisioned || [],
+    bootstrap: bootstrapResult,
   };
 }

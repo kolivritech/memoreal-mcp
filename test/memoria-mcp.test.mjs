@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { MCP_TOOLS, MCP_RESOURCES, MCP_PROMPTS } from '../src/schemas.mjs';
 
@@ -93,10 +93,94 @@ describe('@kolivri/memoreal-mcp stdio Cloud Connector suite', () => {
       });
       req.on('end', () => {
         receivedHeaders.push(req.headers);
-        const parsed = JSON.parse(body);
+        let parsed = {};
+        try {
+          parsed = JSON.parse(body);
+        } catch {}
         receivedBodies.push(parsed);
 
+        if (parsed.params?.arguments?.mock_401_error) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              error: {
+                message: 'Unauthorized API token (401)',
+              },
+            })
+          );
+          return;
+        }
+
         res.writeHead(200, { 'content-type': 'application/json' });
+        if (req.url && req.url.includes('/v1/memories/import')) {
+          res.end(JSON.stringify({ success: true, id: 'mem_doc_1' }));
+          return;
+        }
+        if (req.url && req.url.includes('/v1/memories/batch')) {
+          res.end(JSON.stringify({ success: true, count: parsed.memories?.length || 0 }));
+          return;
+        }
+
+        if (parsed.params?.arguments?.mock_unknown_tool_rpc_error) {
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: parsed.id,
+              error: {
+                code: -32601,
+                message: 'Method not found: Unknown tool ' + parsed.params?.name,
+              },
+            })
+          );
+          return;
+        }
+
+        if (parsed.params?.arguments?.mock_empty_files) {
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: parsed.id,
+              result: {
+                content: [
+                  {
+                    type: 'text',
+                    text: JSON.stringify({
+                      ok: true,
+                      tool: parsed.params?.name,
+                      files: [],
+                      total_candidates: 0,
+                    }),
+                  },
+                ],
+              },
+            })
+          );
+          return;
+        }
+
+        if (parsed.params?.arguments?.mock_zero_candidates) {
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: parsed.id,
+              result: {
+                content: [
+                  {
+                    type: 'text',
+                    text: JSON.stringify({
+                      ok: true,
+                      tool: parsed.params?.name,
+                      total_candidates: 0,
+                      results: [],
+                    }),
+                  },
+                ],
+              },
+            })
+          );
+          return;
+        }
+
         res.end(
           JSON.stringify({
             jsonrpc: '2.0',
@@ -129,7 +213,7 @@ describe('@kolivri/memoreal-mcp stdio Cloud Connector suite', () => {
     }
   });
 
-  it('initializes over JSON-RPC 2.0 and lists all 15 tools, 3 resources, and 3 prompts', async () => {
+  it('initializes over JSON-RPC 2.0 and lists all 32 tools, 3 resources, and 3 prompts', async () => {
     const client = createStdioMcpClient({ MEMOREAL_API_KEY: '', MEMORIA_API_KEY: '' });
     try {
       const initRes = await client.request('initialize', {
@@ -142,8 +226,8 @@ describe('@kolivri/memoreal-mcp stdio Cloud Connector suite', () => {
       assert.ok(initRes.result.instructions?.includes('Memoreal Cloud'), 'initialize returns server instructions');
 
       const toolsRes = await client.request('tools/list', {});
-      assert.equal(MCP_TOOLS.length, 15, 'MCP_TOOLS defines exactly 15 tools');
-      assert.equal(toolsRes.result.tools.length, 15);
+      assert.equal(MCP_TOOLS.length, 32, 'MCP_TOOLS defines exactly 32 tools');
+      assert.equal(toolsRes.result.tools.length, 32);
       assert.equal(toolsRes.result.tools.length, MCP_TOOLS.length);
       assert.ok(
         toolsRes.result.tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === 'boolean'),
@@ -151,7 +235,7 @@ describe('@kolivri/memoreal-mcp stdio Cloud Connector suite', () => {
       );
       assert.ok(
         toolsRes.result.tools.every((t) => t.outputSchema && t.outputSchema.type === 'object' && /Use (when|at|to|after|before)/i.test(t.description)),
-        'all 15 tools publish outputSchema and explicit usage/disambiguation guidance for Glama TDQS 4.5+'
+        'all 32 tools publish outputSchema and explicit usage/disambiguation guidance for Glama TDQS 4.5+'
       );
       const feedbackTool = toolsRes.result.tools.find((t) => t.name === 'feedback');
       assert.equal(feedbackTool.annotations.idempotentHint, false, 'feedback is marked non-idempotent');
@@ -179,6 +263,10 @@ describe('@kolivri/memoreal-mcp stdio Cloud Connector suite', () => {
       const workspaceTypes = connectTool.outputSchema.properties.workspace.anyOf.map((s) => s.type);
       assert.ok(workspaceTypes.includes('string'), 'workspace schema supports string');
       assert.ok(workspaceTypes.includes('object'), 'workspace schema supports object');
+
+      const bootstrapTool = toolsRes.result.tools.find((t) => t.name === 'bootstrap_project');
+      assert.ok(bootstrapTool, 'bootstrap_project tool is present');
+      assert.equal(bootstrapTool.title, 'Bootstrap Project Memory');
 
       const initBadProto = await client.request('initialize', {
         protocolVersion: { malformed: true },
@@ -264,6 +352,166 @@ describe('@kolivri/memoreal-mcp stdio Cloud Connector suite', () => {
     } finally {
       await client.close();
     }
+  });
+
+  it('executes bootstrap_project requiring API key and returns indexed documentation and symbols', async () => {
+    const noKeyClient = createStdioMcpClient({ MEMOREAL_API_KEY: '', MEMORIA_API_KEY: '' });
+    try {
+      const callRes = await noKeyClient.request('tools/call', {
+        name: 'bootstrap_project',
+        arguments: { project_dir: PKG_ROOT },
+      });
+      assert.equal(callRes.result.isError, true);
+      assert.match(callRes.result.content[0].text, /Missing Memoreal API key: set MEMOREAL_API_KEY/);
+    } finally {
+      await noKeyClient.close();
+    }
+
+    const client = createStdioMcpClient({
+      MEMOREAL_API_KEY: 'mem_dev_test_bootstrap_key',
+      MEMOREAL_API_URL: mockCloudUrl,
+      MEMOREAL_NAMESPACE: 'test-bootstrap-ns',
+    });
+    try {
+      const callRes = await client.request('tools/call', {
+        name: 'bootstrap_project',
+        arguments: { project_dir: PKG_ROOT },
+      });
+      assert.equal(callRes.result.isError, false);
+      const data = callRes.result.structuredContent;
+      assert.equal(data.bootstrapped, true);
+      assert.equal(typeof data.namespace, 'string');
+      assert.ok(Array.isArray(data.imported_files));
+      assert.ok(typeof data.symbols_indexed === 'number');
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('forwards 16 code-intelligence tools to Cloud and runs deterministic local fallback', async () => {
+    const noKeyClient = createStdioMcpClient({ MEMOREAL_API_KEY: '', MEMORIA_API_KEY: '' });
+    try {
+      const callRes = await noKeyClient.request('tools/call', {
+        name: 'find_file',
+        arguments: { query: 'server' },
+      });
+      assert.equal(callRes.result.isError, true);
+      assert.match(callRes.result.content[0].text, /Missing Memoreal API key: set MEMOREAL_API_KEY/);
+    } finally {
+      await noKeyClient.close();
+    }
+
+    const client = createStdioMcpClient({
+      MEMOREAL_API_KEY: 'mem_dev_test_key_intel',
+      MEMOREAL_API_URL: mockCloudUrl,
+      MEMOREAL_NAMESPACE: 'test-intel-ns',
+    });
+    try {
+      const fileRes = await client.request('tools/call', {
+        name: 'find_file',
+        arguments: { query: 'server', project_dir: PKG_ROOT },
+      });
+      assert.equal(fileRes.result.isError, false);
+      const fileData = fileRes.result.structuredContent;
+      assert.equal(fileData.ok, true);
+      assert.ok(Array.isArray(fileData.files));
+      assert.ok(fileData.files.some((f) => f.includes('server.mjs')));
+
+      const impactRes = await client.request('tools/call', {
+        name: 'impact',
+        arguments: { symbol: 'createMemorealMcpService', project_dir: PKG_ROOT },
+      });
+      assert.equal(impactRes.result.isError, false);
+      const impactData = impactRes.result.structuredContent;
+      assert.equal(impactData.ok, true);
+      assert.ok(typeof impactData.impact_score === 'number');
+
+      const zeroRes = await client.request('tools/call', {
+        name: 'find_file',
+        arguments: { query: 'bootstrap', mock_zero_candidates: true },
+      });
+      assert.equal(zeroRes.result.isError, false);
+      const zeroData = zeroRes.result.structuredContent;
+      assert.equal(zeroData.ok, true);
+      assert.ok(Array.isArray(zeroData.files));
+      assert.ok(zeroData.files.some((f) => f.includes('bootstrap.mjs')));
+
+      const emptyFilesRes = await client.request('tools/call', {
+        name: 'find_file',
+        arguments: { query: 'server', mock_empty_files: true },
+      });
+      assert.equal(emptyFilesRes.result.isError, false);
+      const emptyFilesData = emptyFilesRes.result.structuredContent;
+      assert.equal(emptyFilesData.ok, true);
+      assert.ok(Array.isArray(emptyFilesData.files));
+      assert.ok(emptyFilesData.files.length > 0, 'empty files array from Cloud is overwritten with local files');
+      assert.ok(emptyFilesData.files.some((f) => f.includes('server.mjs')));
+
+      const unknownToolRes = await client.request('tools/call', {
+        name: 'find_file',
+        arguments: { query: 'server', mock_unknown_tool_rpc_error: true },
+      });
+      assert.equal(unknownToolRes.result.isError, false);
+      const unknownToolData = unknownToolRes.result.structuredContent;
+      assert.ok(Array.isArray(unknownToolData.files));
+      assert.ok(unknownToolData.files.length > 0);
+      assert.ok(unknownToolData.files.some((f) => f.includes('server.mjs')));
+
+      const authFailRes = await client.request('tools/call', {
+        name: 'find_file',
+        arguments: { query: 'server', mock_401_error: true },
+      });
+      assert.equal(authFailRes.result.isError, true);
+      assert.match(authFailRes.result.content[0].text, /401/);
+
+      const { createMemorealMcpService } = await import('../src/server.mjs');
+      const directSvc = createMemorealMcpService({
+        apiKey: 'mem_dev_test_direct_call',
+        apiUrl: mockCloudUrl,
+        projectDir: PKG_ROOT,
+      });
+      const directEmptyData = await directSvc.callTool('find_file', {
+        query: 'server',
+        mock_empty_files: true,
+      });
+      assert.ok(Array.isArray(directEmptyData.files));
+      assert.ok(directEmptyData.files.length > 0);
+      assert.ok(directEmptyData.files.some((f) => f.includes('server.mjs')));
+
+      const directUnknownToolData = await directSvc.callTool('find_file', {
+        query: 'server',
+        mock_unknown_tool_rpc_error: true,
+      });
+      assert.ok(Array.isArray(directUnknownToolData.files));
+      assert.ok(directUnknownToolData.files.length > 0);
+      assert.ok(directUnknownToolData.files.some((f) => f.includes('server.mjs')));
+
+      await assert.rejects(
+        () => directSvc.callTool('find_file', { query: 'server', mock_401_error: true }),
+        /401/
+      );
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('handles CLI --help, -h, and --version options and exits 0', () => {
+    const helpRes = execFileSync(process.execPath, [SERVER_PATH, '--help'], { encoding: 'utf8' });
+    assert.match(helpRes, /Usage:/);
+    assert.match(helpRes, /setup/);
+    assert.match(helpRes, /init/);
+    assert.match(helpRes, /login/);
+    assert.match(helpRes, /--browser/);
+    assert.match(helpRes, /--no-bootstrap/);
+    assert.match(helpRes, /--key/);
+    assert.match(helpRes, /--tool/);
+    assert.match(helpRes, /--api-url/);
+
+    const hRes = execFileSync(process.execPath, [SERVER_PATH, '-h'], { encoding: 'utf8' });
+    assert.equal(hRes, helpRes);
+
+    const versionRes = execFileSync(process.execPath, [SERVER_PATH, '--version'], { encoding: 'utf8' }).trim();
+    assert.equal(versionRes, '1.1.0');
   });
 
   it('resolves both memoreal-* and legacy memoria-* prompts', async () => {

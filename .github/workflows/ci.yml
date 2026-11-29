@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  ci:
+    name: CI (Node 20 on ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Run Test Suite
+        run: npm test
+
+      - name: Verify CLI Help
+        run: node ./src/server.mjs --help
+
+      - name: Stdio JSON-RPC E2E Check (initialize + tools/list 32 tools)
+        run: |
+          node -e '
+          import { spawn } from "node:child_process";
+          import readline from "node:readline";
+          import assert from "node:assert/strict";
+
+          const proc = spawn("node", ["./src/server.mjs"], {
+            stdio: ["pipe", "pipe", "inherit"],
+            env: { ...process.env, MEMOREAL_API_KEY: "ci_test_key" }
+          });
+
+          const rl = readline.createInterface({ input: proc.stdout });
+
+          rl.on("line", (line) => {
+            const trimmed = line.trim();
+            if (!trimmed) return;
+            const msg = JSON.parse(trimmed);
+            if (msg.id === 1) {
+              assert.equal(msg.result.serverInfo.name, "@kolivri/memoreal-mcp");
+              proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n");
+            } else if (msg.id === 2) {
+              assert.equal(msg.result.tools.length, 32, "Expected exactly 32 MCP tools in tools/list");
+              proc.stdin.end();
+              proc.kill();
+              console.log("Stdio JSON-RPC E2E check passed: 32 tools verified.");
+              process.exit(0);
+            }
+          });
+
+          proc.stdin.write(JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2024-11-05",
+              clientInfo: { name: "ci-check", version: "1.1.0" },
+              capabilities: {}
+            }
+          }) + "\n");
+
+          setTimeout(() => {
+            proc.kill();
+            console.error("Timeout waiting for stdio JSON-RPC responses");
+            process.exit(1);
+          }, 10000);
+          '

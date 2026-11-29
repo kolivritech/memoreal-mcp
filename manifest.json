@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.1",
   "name": "memoreal-mcp",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "Official Node.js MCP connector for Memoreal Cloud (https://memoreal.kolivri.com).",
   "author": {
     "name": "Kolivri",

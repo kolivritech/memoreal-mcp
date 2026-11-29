@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 
 import {
   POLITE_ONBOARDING_ACTION,
@@ -17,6 +18,7 @@ import {
   resolveEffectiveApiUrl,
   saveMemorealConfig,
   configureDetectedIdes,
+  provisionMemorealAgentAssets,
 } from '../src/config-store.mjs';
 
 describe('config-store', () => {
@@ -675,6 +677,217 @@ describe('config-store', () => {
       const entry = result.updated.find((u) => u.file === cursorJsonPath);
       assert.ok(entry);
       assert.equal(entry.status, 'skipped_malformed_json');
+    });
+  });
+
+  describe('provisionMemorealAgentAssets', () => {
+    it('installs 0o755 memoreal-ns (stripping .worktrees/) and creates .bak on overwrite', () => {
+      const res1 = provisionMemorealAgentAssets({ homeDir: tmpDir });
+      const memorealNs = path.join(tmpDir, '.memoreal', 'bin', 'memoreal-ns');
+
+      assert.ok(fs.existsSync(memorealNs));
+      if (process.platform !== 'win32') {
+        const mode = fs.statSync(memorealNs).mode & 0o777;
+        assert.equal(mode, 0o755);
+
+        // Verify it strips .worktrees/ path segments
+        const output = execFileSync(memorealNs, ['/Users/alice/projects/app/.worktrees/feat-x/sub'], {
+          encoding: 'utf8',
+        }).trim();
+        assert.equal(output, '-Users-alice-projects-app');
+      }
+
+      // Overwrite test: verify .bak is created
+      fs.writeFileSync(memorealNs, '#!/bin/sh\n# custom pre-existing\n');
+      const res2 = provisionMemorealAgentAssets({ homeDir: tmpDir });
+      const memorealNsBak = memorealNs + '.bak';
+      assert.ok(fs.existsSync(memorealNsBak));
+      assert.match(fs.readFileSync(memorealNsBak, 'utf8'), /custom pre-existing/);
+      assert.match(fs.readFileSync(memorealNs, 'utf8'), /\.worktrees/);
+    });
+
+    it('provisions OpenCode assets when .config/opencode exists or preferredTool is opencode with .bak backups', () => {
+      const opencodeDir = path.join(tmpDir, '.config', 'opencode');
+      fs.mkdirSync(opencodeDir, { recursive: true });
+
+      const res = provisionMemorealAgentAssets({ homeDir: tmpDir });
+      const pluginPath = path.join(opencodeDir, 'plugins', 'memoreal-hooks.js');
+      const skillPath = path.join(opencodeDir, 'skills', 'memoreal-connect', 'SKILL.md');
+      const agentsMdPath = path.join(opencodeDir, 'AGENTS.md');
+
+      assert.ok(fs.existsSync(pluginPath));
+      assert.ok(fs.existsSync(skillPath));
+      assert.ok(fs.existsSync(agentsMdPath));
+      assert.match(fs.readFileSync(agentsMdPath, 'utf8'), /<!-- memoreal:start -->/);
+      assert.match(fs.readFileSync(agentsMdPath, 'utf8'), /<!-- memoreal:end -->/);
+
+      // Overwrite test: create backups
+      fs.writeFileSync(pluginPath, '// old plugin');
+      fs.writeFileSync(skillPath, '# Old Skill');
+      fs.writeFileSync(agentsMdPath, '# Old Agent Instructions');
+
+      provisionMemorealAgentAssets({ homeDir: tmpDir, preferredTool: 'opencode' });
+
+      assert.ok(fs.existsSync(pluginPath + '.bak'));
+      assert.equal(fs.readFileSync(pluginPath + '.bak', 'utf8'), '// old plugin');
+      assert.ok(fs.existsSync(skillPath + '.bak'));
+      assert.equal(fs.readFileSync(skillPath + '.bak', 'utf8'), '# Old Skill');
+      assert.ok(fs.existsSync(agentsMdPath + '.bak'));
+      assert.equal(fs.readFileSync(agentsMdPath + '.bak', 'utf8'), '# Old Agent Instructions');
+      assert.match(fs.readFileSync(agentsMdPath, 'utf8'), /<!-- memoreal:start -->/);
+    });
+
+    it('provisions Claude Code assets and deduplicates Claude hooks on repeat runs with settings.json.bak', () => {
+      const claudeDir = path.join(tmpDir, '.claude');
+      fs.mkdirSync(claudeDir, { recursive: true });
+
+      const res1 = provisionMemorealAgentAssets({ homeDir: tmpDir });
+      const settingsPath = path.join(claudeDir, 'settings.json');
+      const skillPath = path.join(claudeDir, 'skills', 'memoreal-connect', 'SKILL.md');
+      const claudeMdPath = path.join(claudeDir, 'CLAUDE.md');
+
+      assert.ok(fs.existsSync(settingsPath));
+      assert.ok(fs.existsSync(skillPath));
+      assert.ok(fs.existsSync(claudeMdPath));
+      assert.match(fs.readFileSync(claudeMdPath, 'utf8'), /<!-- memoreal:start -->/);
+
+      const parsed1 = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      assert.ok(parsed1.hooks.SessionStart);
+      assert.ok(parsed1.hooks.PreCompact);
+      assert.ok(parsed1.hooks.PostCompact);
+      assert.ok(parsed1.hooks.UserPromptSubmit);
+      assert.ok(parsed1.hooks.PostToolUse);
+      assert.ok(parsed1.hooks.TaskCompleted);
+      assert.ok(parsed1.hooks.Stop);
+
+      const sessionStartCount1 = parsed1.hooks.SessionStart.length;
+      const postToolUseCount1 = parsed1.hooks.PostToolUse.length;
+      assert.equal(sessionStartCount1, 1);
+      assert.equal(postToolUseCount1, 4);
+
+      // Add a custom user hook to verify it is preserved alongside Memoreal hooks
+      parsed1.hooks.SessionStart.push({
+        matcher: '',
+        hooks: [{ type: 'command', command: 'echo "custom user hook"' }],
+      });
+      fs.writeFileSync(settingsPath, JSON.stringify(parsed1, null, 2) + '\n');
+
+      // Second run: repeat run must deduplicate and not re-add Memoreal hooks
+      const res2 = provisionMemorealAgentAssets({ homeDir: tmpDir, preferredTool: 'claude-code' });
+      assert.ok(fs.existsSync(settingsPath + '.bak'));
+      assert.ok(fs.existsSync(claudeMdPath + '.bak'));
+
+      const parsed2 = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      // Exactly 2 SessionStart groups: 1 memoreal and 1 custom user hook
+      assert.equal(parsed2.hooks.SessionStart.length, 2);
+      assert.ok(
+        parsed2.hooks.SessionStart.some((g) =>
+          g.hooks.some((h) => h.command === 'echo "custom user hook"')
+        )
+      );
+      // PostToolUse must still have exactly 4 groups
+      assert.equal(parsed2.hooks.PostToolUse.length, 4);
+    });
+
+    it('skips malformed settings.json without modifying it or crashing', () => {
+      const claudeDir = path.join(tmpDir, '.claude');
+      fs.mkdirSync(claudeDir, { recursive: true });
+      const settingsPath = path.join(claudeDir, 'settings.json');
+      const malformedJson = '{ invalid: json "unclosed';
+      fs.writeFileSync(settingsPath, malformedJson);
+
+      const res = provisionMemorealAgentAssets({ homeDir: tmpDir, preferredTool: 'claude-code' });
+
+      // File must be untouched and no .bak created
+      assert.equal(fs.readFileSync(settingsPath, 'utf8'), malformedJson);
+      assert.equal(fs.existsSync(settingsPath + '.bak'), false);
+
+      // Reported as skipped_malformed_json
+      const skippedEntry = res.skipped.find((s) => s.file === settingsPath);
+      assert.ok(skippedEntry);
+      assert.equal(skippedEntry.status, 'skipped_malformed_json');
+
+      // CLAUDE.md and skills must still be provisioned
+      assert.ok(fs.existsSync(path.join(claudeDir, 'CLAUDE.md')));
+      assert.ok(fs.existsSync(path.join(claudeDir, 'skills', 'memoreal-connect', 'SKILL.md')));
+    });
+
+    it('provisions Cursor rules in user home and projectDir with .bak backups', () => {
+      const userCursorDir = path.join(tmpDir, '.cursor');
+      fs.mkdirSync(userCursorDir, { recursive: true });
+
+      const projectDir = path.join(tmpDir, 'sample-project');
+      const projectCursorDir = path.join(projectDir, '.cursor');
+      fs.mkdirSync(projectCursorDir, { recursive: true });
+
+      provisionMemorealAgentAssets({ homeDir: tmpDir, projectDir });
+
+      const userRulePath = path.join(userCursorDir, 'rules', 'memoreal.mdc');
+      const projectRulePath = path.join(projectCursorDir, 'rules', 'memoreal.mdc');
+
+      assert.ok(fs.existsSync(userRulePath));
+      assert.ok(fs.existsSync(projectRulePath));
+      assert.match(fs.readFileSync(userRulePath, 'utf8'), /memoreal-workflow/);
+      assert.match(fs.readFileSync(projectRulePath, 'utf8'), /memoreal-workflow/);
+
+      // Overwrite test
+      fs.writeFileSync(userRulePath, '--- old user rule ---');
+      fs.writeFileSync(projectRulePath, '--- old project rule ---');
+
+      provisionMemorealAgentAssets({ homeDir: tmpDir, projectDir, preferredTool: 'cursor' });
+
+      assert.ok(fs.existsSync(userRulePath + '.bak'));
+      assert.equal(fs.readFileSync(userRulePath + '.bak', 'utf8'), '--- old user rule ---');
+      assert.ok(fs.existsSync(projectRulePath + '.bak'));
+      assert.equal(fs.readFileSync(projectRulePath + '.bak', 'utf8'), '--- old project rule ---');
+      assert.match(fs.readFileSync(userRulePath, 'utf8'), /memoreal-workflow/);
+
+      // When projectDir does not have .cursor, it should not create rules in projectDir
+      const cleanProjectDir = path.join(tmpDir, 'clean-project');
+      fs.mkdirSync(cleanProjectDir, { recursive: true });
+      provisionMemorealAgentAssets({ homeDir: tmpDir, projectDir: cleanProjectDir });
+      assert.equal(fs.existsSync(path.join(cleanProjectDir, '.cursor')), false);
+    });
+
+    it('provisions Codex AGENTS.md with .bak backup', () => {
+      const codexDir = path.join(tmpDir, '.codex');
+      fs.mkdirSync(codexDir, { recursive: true });
+
+      provisionMemorealAgentAssets({ homeDir: tmpDir });
+      const agentsMdPath = path.join(codexDir, 'AGENTS.md');
+
+      assert.ok(fs.existsSync(agentsMdPath));
+      assert.match(fs.readFileSync(agentsMdPath, 'utf8'), /<!-- memoreal:start -->/);
+
+      // Overwrite test
+      fs.writeFileSync(agentsMdPath, '# Previous Codex Instructions');
+      provisionMemorealAgentAssets({ homeDir: tmpDir, preferredTool: 'codex' });
+
+      assert.ok(fs.existsSync(agentsMdPath + '.bak'));
+      assert.equal(fs.readFileSync(agentsMdPath + '.bak', 'utf8'), '# Previous Codex Instructions');
+      assert.match(fs.readFileSync(agentsMdPath, 'utf8'), /<!-- memoreal:start -->/);
+    });
+
+    it('never crashes when optional dirs are absent', () => {
+      // Empty homeDir with no IDE directories
+      const isolatedHome = path.join(tmpDir, 'empty-home');
+      fs.mkdirSync(isolatedHome, { recursive: true });
+
+      const result = provisionMemorealAgentAssets({ homeDir: isolatedHome });
+
+      assert.ok(result);
+      assert.ok(Array.isArray(result.provisioned));
+      assert.ok(Array.isArray(result.updated));
+      assert.ok(Array.isArray(result.skipped));
+
+      // Only .memoreal/bin/memoreal-ns was installed
+      assert.ok(fs.existsSync(path.join(isolatedHome, '.memoreal', 'bin', 'memoreal-ns')));
+
+      // None of the optional IDE dirs were created
+      assert.equal(fs.existsSync(path.join(isolatedHome, '.config', 'opencode')), false);
+      assert.equal(fs.existsSync(path.join(isolatedHome, '.claude')), false);
+      assert.equal(fs.existsSync(path.join(isolatedHome, '.cursor')), false);
+      assert.equal(fs.existsSync(path.join(isolatedHome, '.codex')), false);
     });
   });
 });
