@@ -10,6 +10,9 @@ export function deriveNamespaceCrossOs(rawPath = process.cwd()) {
     .replace(/\/\.claude\/worktrees(?:\/.*)?$/, "")
     .replace(/\/\.opencode\/worktrees(?:\/.*)?$/, "")
     .replace(/\/\.codex\/worktrees(?:\/.*)?$/, "")
+  if (p.length > 1 && !/^[a-zA-Z]:\/$/.test(p)) {
+    p = p.replace(/\/+$/, "")
+  }
   if (/^[a-zA-Z]:/.test(p)) {
     p = p.replace(/^([a-zA-Z]):\/*/, "$1-")
   }

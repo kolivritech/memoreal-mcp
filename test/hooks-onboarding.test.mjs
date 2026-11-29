@@ -380,6 +380,9 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
       assert.ok(hooksData.hooks.PostToolUse)
       assert.ok(hooksData.hooks.TaskCompleted)
       assert.ok(hooksData.hooks.Stop)
+
+      const rawHooksJson = fs.readFileSync(hooksJsonPath, "utf8")
+      assert.equal(!/\bjq\b/.test(rawHooksJson), true, "hooks/hooks.json must contain zero jq occurrences")
     })
 
     test("SessionStart hook emits the 3-Click Wizard prompt and exits 0 when unregistered", () => {
@@ -1074,6 +1077,10 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
         deriveNamespaceCrossOs("C:\\Users\\alice\\repo"),
         "C-Users-alice-repo"
       )
+      assert.equal(
+        deriveNamespaceCrossOs("C:\\Users\\alice\\repo\\"),
+        "C-Users-alice-repo"
+      )
 
       // POSIX paths
       assert.equal(
@@ -1086,6 +1093,10 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
       )
       assert.equal(
         deriveNamespaceCrossOs("/Users/alice/repo"),
+        "-Users-alice-repo"
+      )
+      assert.equal(
+        deriveNamespaceCrossOs("/Users/alice/repo/"),
         "-Users-alice-repo"
       )
 
@@ -1338,6 +1349,55 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
       assert.equal(stopRes.stderr, "")
       assert.match(stopRes.stdout, /\[memoreal-session-end\]/)
       assert.match(stopRes.stdout, new RegExp(`namespace: ${expectedNs}`))
+    })
+
+    test("bin/memoreal-hook.mjs: parses export prefix in config.env", () => {
+      const configDir = path.join(tempHome, ".memoreal")
+      fs.mkdirSync(configDir, { recursive: true })
+      fs.writeFileSync(path.join(configDir, "config.env"), 'export MEMOREAL_API_KEY="mem_dev_valid_export"\n')
+
+      const res = cp.spawnSync(process.execPath, [hookScriptPath, "PreCompact"], {
+        env: {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+        },
+        encoding: "utf8",
+      })
+      assert.equal(res.status, 0)
+      assert.equal(res.stderr, "")
+      assert.match(res.stdout, /\[memoreal-pre-compact\]/)
+    })
+
+    test("hooks.json and bin/memoreal-hook.mjs: match prd/*.md as plan files", () => {
+      const hooksJsonPath = path.resolve("hooks/hooks.json")
+      const hooksData = JSON.parse(fs.readFileSync(hooksJsonPath, "utf8"))
+      const writeCmd = hooksData.hooks.PostToolUse.find((h) => h.matcher === "Write").hooks[0].command
+
+      const validEnv = {
+        ...process.env,
+        MEMOREAL_HOME: tempHome,
+        MEMOREAL_API_KEY: "mem_dev_valid_key_prd",
+      }
+
+      // hooks.json Write on prd/001.md
+      const shRes = cp.spawnSync("sh", ["-c", writeCmd], {
+        input: JSON.stringify({ tool_input: { file_path: "prd/001.md" } }),
+        env: validEnv,
+        encoding: "utf8",
+      })
+      assert.equal(shRes.status, 0)
+      assert.equal(shRes.stderr, "")
+      assert.match(shRes.stdout, /\[memoreal-encode-plan\] Plan file written: prd\/001\.md/)
+
+      // bin/memoreal-hook.mjs Write on prd/001.md
+      const nodeRes = cp.spawnSync(process.execPath, [hookScriptPath, "PostToolUse", "Write"], {
+        input: JSON.stringify({ tool_input: { file_path: "prd/001.md" } }),
+        env: validEnv,
+        encoding: "utf8",
+      })
+      assert.equal(nodeRes.status, 0)
+      assert.equal(nodeRes.stderr, "")
+      assert.match(nodeRes.stdout, /\[memoreal-encode-plan\] Plan file written: prd\/001\.md/)
     })
   })
 })

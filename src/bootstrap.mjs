@@ -327,6 +327,8 @@ export function deriveProjectNamespace(projectDir, explicitNamespace) {
     let ns = explicitNamespace.trim();
     ns = stripWorktreeSuffix(ns.replace(/\\/g, '/'));
     ns = ns.replace(/^org:+/, '');
+    if (ns.length > 1 && !/^[a-zA-Z]:\/$/.test(ns)) ns = ns.replace(/\/+$/, '');
+    if (/^[a-zA-Z]:/.test(ns)) ns = ns.replace(/^([a-zA-Z]):\/*/, '$1-');
     return ns.replace(/:\//g, '-').replace(/:/g, '-').replace(/\//g, '-');
   }
 
@@ -339,6 +341,8 @@ export function deriveProjectNamespace(projectDir, explicitNamespace) {
     const strippedGitRoot = stripWorktreeSuffix(gitRoot.replace(/\\/g, '/'));
     p = strippedGitRoot || p;
   }
+  if (p.length > 1 && !/^[a-zA-Z]:\/$/.test(p)) p = p.replace(/\/+$/, '');
+  if (/^[a-zA-Z]:/.test(p)) p = p.replace(/^([a-zA-Z]):\/*/, '$1-');
   p = p.replace(/:\//g, '-').replace(/:/g, '-').replace(/\//g, '-');
   p = p.replace(/^org:+/, '');
   return p;

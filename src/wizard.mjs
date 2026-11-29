@@ -99,7 +99,7 @@ export function openUrlInBrowser(url, options = {}) {
   if (env.MEMOREAL_NO_BROWSER === '1') {
     return false;
   }
-  if (typeof url !== 'string' || !/^https?:\/\/[^\s"<>]+$/i.test(url.trim())) {
+  if (typeof url !== 'string' || !/^https?:\/\/[^\s"<>'\\`\x00-\x1f\x7f]+$/i.test(url.trim())) {
     return false;
   }
 

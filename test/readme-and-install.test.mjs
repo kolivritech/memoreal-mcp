@@ -37,9 +37,15 @@ describe('README.md Documentation', () => {
     assert.ok(readmeContent.includes('macOS'));
   });
 
-  it('documents OpenAI Codex config.toml [mcp_servers.memoreal]', () => {
+  it('documents OpenAI Codex config.toml [mcp_servers.memoreal] and http_headers', () => {
     assert.ok(readmeContent.includes('~/.codex/config.toml'));
     assert.ok(readmeContent.includes('[mcp_servers.memoreal]'));
+    assert.ok(readmeContent.includes('http_headers = { "Authorization" = "Bearer your-memoreal-api-key" }'));
+  });
+
+  it('documents exact config filenames for Cline and Roo/Kilo Code', () => {
+    assert.ok(readmeContent.includes('cline_mcp_settings.json'));
+    assert.ok(readmeContent.includes('`mcp_settings.json` in globalStorage'));
   });
 
   it('documents all 17 supported local AI agent harnesses', () => {
@@ -141,6 +147,28 @@ describe('bin/memoreal-ns and bin/memoria-ns Namespace Resolvers', () => {
       encoding: 'utf-8',
     }).trim();
     assert.equal(output, '-home-bob-project');
+  });
+
+  it('strips trailing slashes on POSIX and Windows paths', () => {
+    const outPosix = execFileSync(memorealNs, ['/Users/alice/app/'], {
+      encoding: 'utf-8',
+    }).trim();
+    assert.equal(outPosix, '-Users-alice-app');
+
+    const outWin = execFileSync(memorealNs, ['C:\\Users\\alice\\app\\'], {
+      encoding: 'utf-8',
+    }).trim();
+    assert.equal(outWin, 'C-Users-alice-app');
+
+    const outAliasPosix = execFileSync(memoriaNs, ['/Users/alice/app/'], {
+      encoding: 'utf-8',
+    }).trim();
+    assert.equal(outAliasPosix, '-Users-alice-app');
+
+    const outAliasWin = execFileSync(memoriaNs, ['C:\\Users\\alice\\app\\'], {
+      encoding: 'utf-8',
+    }).trim();
+    assert.equal(outAliasWin, 'C-Users-alice-app');
   });
 
   it('memoria-ns alias behaves identically to memoreal-ns', () => {

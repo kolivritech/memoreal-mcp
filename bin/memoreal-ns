@@ -10,5 +10,8 @@ case "$P" in
     */.opencode/worktrees/*) P="${P%%/.opencode/worktrees/*}" ;;
     */.codex/worktrees/*) P="${P%%/.codex/worktrees/*}" ;;
 esac
-printf '%s' "$P" | sed 's|:/|-|g' | tr ':/' '--'
+case "$P" in
+    ?*/) P=$(printf '%s' "$P" | sed 's|/*$||') ;;
+esac
+printf '%s' "$P" | sed -e 's|^\([A-Za-z]\):/*|\1-|' -e 's|[:/]|-|g'
 

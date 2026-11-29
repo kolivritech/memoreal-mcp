@@ -93,9 +93,9 @@ Memoreal Cloud provides deterministic, high-speed memory architectures tailored 
 7. **VS Code / GitHub Copilot** (`~/.vscode/mcp.json`, `Code/User/mcp.json`, `.github/copilot-instructions.md`)
 8. **Zed** (`~/.config/zed/settings.json` via `context_servers.memoreal`)
 9. **Gemini CLI** (`~/.gemini/settings.json`, `.gemini/GEMINI.md`)
-10. **Cline** (`mcp_settings.json` in globalStorage / stdio with `cmd /c npx` on Windows)
-11. **Roo Code** (`mcp.json` in globalStorage / stdio)
-12. **Kilo Code** (`mcp.json` in globalStorage / stdio)
+10. **Cline** (`cline_mcp_settings.json` in globalStorage / stdio with `cmd /c npx` on Windows)
+11. **Roo Code** (`mcp_settings.json` in globalStorage / stdio)
+12. **Kilo Code** (`mcp_settings.json` in globalStorage / stdio)
 13. **Continue** (`~/.continue/mcpServers/memoreal.json`)
 14. **Block Goose** (`~/.config/goose/config.yaml` via `extensions.memoreal`)
 15. **Sourcegraph Amp** (`~/.config/amp/settings.json` via `amp.mcpServers`)
@@ -190,7 +190,15 @@ claude mcp add memoreal \
 
 ### 6. OpenAI Codex (`~/.codex/config.toml`)
 
-OpenAI Codex uses native TOML configuration. The setup wizard automatically adds the `[mcp_servers.memoreal]` section to `~/.codex/config.toml`:
+OpenAI Codex uses native TOML configuration (`~/.codex/config.toml`). Running `npx -y @kolivri/memoreal-mcp setup` automatically provisions the Streamable HTTP MCP server:
+
+```toml
+[mcp_servers.memoreal]
+url = "https://memoreal.kolivri.com/v1/mcp"
+http_headers = { "Authorization" = "Bearer your-memoreal-api-key" }
+```
+
+Alternatively, you can configure local `stdio` execution:
 
 ```toml
 [mcp_servers.memoreal]

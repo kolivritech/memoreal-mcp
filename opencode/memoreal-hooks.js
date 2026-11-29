@@ -84,7 +84,13 @@ export function deriveNamespace(cwd) {
     .replace(/\/\.claude\/worktrees(?:\/.*)?$/, "")
     .replace(/\/\.opencode\/worktrees(?:\/.*)?$/, "")
     .replace(/\/\.codex\/worktrees(?:\/.*)?$/, "")
-  return p.replace(/:\//g, "-").replace(/:/g, "-").replace(/\//g, "-")
+  if (p.length > 1 && !/^[a-zA-Z]:\/$/.test(p)) {
+    p = p.replace(/\/+$/, "")
+  }
+  if (/^[a-zA-Z]:/.test(p)) {
+    p = p.replace(/^([a-zA-Z]):\/*/, "$1-")
+  }
+  return p.replace(/[:/]/g, "-")
 }
 
 function gitOutput(cwd, args) {
@@ -125,7 +131,7 @@ export function resolveCloudConfig(
       try {
         const raw = readFileSync(join(configDir, "config.env"), "utf8")
         for (const line of raw.split(/\r?\n/)) {
-          const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/)
+          const m = line.match(/^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*)\s*$/)
           if (!m) continue
           let val = m[2].trim()
           while ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {

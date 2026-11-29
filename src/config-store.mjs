@@ -55,18 +55,22 @@ export function sanitizeApiKey(raw) {
 
 export function resolveHomeDir(options = {}) {
   const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const envHome =
+    platform === 'win32'
+      ? env.USERPROFILE || env.HOME
+      : env.HOME || env.USERPROFILE;
   return (
     options.homeDir ||
     env.MEMOREAL_HOME ||
-    env.HOME ||
-    env.USERPROFILE ||
+    envHome ||
     (env.HOMEDRIVE && env.HOMEPATH ? path.join(env.HOMEDRIVE, env.HOMEPATH) : '') ||
     os.homedir()
   );
 }
 
 export function resolveOsPaths({ homeDir, env = process.env, platform = process.platform } = {}) {
-  const home = resolveHomeDir({ homeDir, env });
+  const home = resolveHomeDir({ homeDir, env, platform });
   const xdgConfig = env.XDG_CONFIG_HOME || path.join(home, '.config');
   const appData = env.APPDATA || path.join(home, 'AppData', 'Roaming');
   const localAppData = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
@@ -131,6 +135,31 @@ export function resolveCaseInsensitiveMdPath(dir, defaultName) {
     }
   } catch {}
   return path.join(dir, defaultName);
+}
+
+export function safeBackupFile(filePath, mode) {
+  try {
+    if (!fs.existsSync(filePath)) return false;
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+    const bakPath = filePath + '.bak';
+    try {
+      if (fs.existsSync(bakPath) || fs.lstatSync(bakPath)) {
+        if (fs.lstatSync(bakPath).isSymbolicLink()) {
+          fs.unlinkSync(bakPath);
+        }
+      }
+    } catch {}
+    fs.copyFileSync(filePath, bakPath);
+    if (mode !== undefined) {
+      try {
+        fs.chmodSync(bakPath, mode);
+      } catch {}
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export const HARNESS_REGISTRY = [
@@ -219,7 +248,7 @@ export function readSavedMemorealConfig(options = {}) {
       path.join(explicitHome, '.memoria', 'config.env'),
     ];
   } else {
-    const home = os.homedir();
+    const home = resolveHomeDir(options);
     candidates = [
       path.join(home, '.memoreal', 'config.env'),
       path.join(home, '.memoria', 'config.env'),
@@ -361,11 +390,7 @@ export function saveMemorealConfig({ apiKey, apiUrl, homeDir, env, configDir } =
 
     const targetFile = path.join(targetDir, 'config.env');
     if (fs.existsSync(targetFile)) {
-      const bakFile = targetFile + '.bak';
-      fs.copyFileSync(targetFile, bakFile);
-      try {
-        fs.chmodSync(bakFile, 0o600);
-      } catch {}
+      safeBackupFile(targetFile, 0o600);
     }
 
     fs.writeFileSync(targetFile, configContent, { mode: 0o600 });
@@ -432,11 +457,7 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
 
   function writeIdeJson(filePath, newObj, isCreate) {
     if (!isCreate && fs.existsSync(filePath)) {
-      const bakPath = filePath + '.bak';
-      fs.copyFileSync(filePath, bakPath);
-      try {
-        fs.chmodSync(bakPath, 0o600);
-      } catch {}
+      safeBackupFile(filePath, 0o600);
     }
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, JSON.stringify(newObj, null, 2) + '\n', { mode: 0o600 });
@@ -506,10 +527,13 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     }
     const config = parsed || { mcpServers: {} };
     config.mcpServers = config.mcpServers || {};
+    const existingMcp = config.mcpServers.memoreal || {};
     config.mcpServers.memoreal = {
+      ...existingMcp,
       command: isWin ? 'cmd' : 'npx',
       args: isWin ? ['/c', 'npx', '-y', '@kolivri/memoreal-mcp'] : ['-y', '@kolivri/memoreal-mcp'],
       env: {
+        ...(existingMcp.env || {}),
         ...(cleanKey ? { MEMOREAL_API_KEY: cleanKey } : {}),
         MEMOREAL_API_URL: cleanUrl,
       },
@@ -566,11 +590,10 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     if (targetCleanKey) {
       memorealSectionLines.push(`http_headers = { "Authorization" = "Bearer ${targetCleanKey}" }`);
     }
-    const memorealBlock = memorealSectionLines.join('\n') + '\n';
 
     if (!fs.existsSync(filePath)) {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, memorealBlock, { mode: 0o600 });
+      fs.writeFileSync(filePath, memorealSectionLines.join('\n') + '\n', { mode: 0o600 });
       try {
         fs.chmodSync(filePath, 0o600);
       } catch {}
@@ -591,12 +614,9 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
       return;
     }
 
-    const bakPath = filePath + '.bak';
-    fs.copyFileSync(filePath, bakPath);
-    try {
-      fs.chmodSync(bakPath, 0o600);
-    } catch {}
+    safeBackupFile(filePath, 0o600);
 
+    const eol = raw.includes('\r\n') ? '\r\n' : '\n';
     const lines = raw.split(/\r?\n/);
     const outLines = [];
     let inMemoreal = false;
@@ -604,12 +624,16 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      const sectionMatch = line.match(/^\s*\[([^\]]+)\]\s*$/);
-      if (sectionMatch) {
-        const sectionName = sectionMatch[1].trim();
-        if (sectionName === 'mcp_servers.memoreal' || sectionName.startsWith('mcp_servers.memoreal.')) {
+      const arrayHeader = line.match(/^\s*\[\[([^\]]+)\]\]\s*(?:#.*)?$/);
+      const tableHeader = !arrayHeader ? line.match(/^\s*\[([^\[\]]+)\]\s*(?:#.*)?$/) : null;
+
+      if (arrayHeader) {
+        inMemoreal = false;
+      } else if (tableHeader) {
+        const normSec = tableHeader[1].trim().replace(/["']/g, '').replace(/\s*\.\s*/g, '.');
+        if (normSec === 'mcp_servers.memoreal' || normSec.startsWith('mcp_servers.memoreal.')) {
           if (!replaced) {
-            outLines.push(memorealBlock.trimEnd());
+            outLines.push(...memorealSectionLines);
             replaced = true;
           }
           inMemoreal = true;
@@ -625,13 +649,14 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     }
 
     if (!replaced) {
-      const joined = outLines.join('\n').trimEnd();
-      const finalContent = joined ? joined + '\n\n' + memorealBlock : memorealBlock;
+      const joined = outLines.join(eol).trimEnd();
+      const memBlock = memorealSectionLines.join(eol) + eol;
+      const finalContent = joined ? joined + eol + eol + memBlock : memBlock;
       fs.writeFileSync(filePath, finalContent, { mode: 0o600 });
     } else {
       fs.writeFileSync(
         filePath,
-        outLines.join('\n') + (outLines[outLines.length - 1] === '' ? '' : '\n'),
+        outLines.join(eol) + (outLines[outLines.length - 1] === '' ? '' : eol),
         { mode: 0o600 }
       );
     }
@@ -645,6 +670,9 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
   function upsertGooseYaml(filePath, targetApiUrl, targetCleanKey, winTarget) {
     const memorealLines = [
       '  memoreal:',
+      '    name: memoreal',
+      '    type: stdio',
+      '    enabled: true',
       `    cmd: ${winTarget ? 'cmd' : 'npx'}`,
       '    args:',
       ...(winTarget
@@ -656,11 +684,10 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     if (targetCleanKey) {
       memorealLines.push(`      MEMOREAL_API_KEY: ${targetCleanKey}`);
     }
-    const memorealBlock = memorealLines.join('\n');
 
     if (!fs.existsSync(filePath)) {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      const content = `extensions:\n${memorealBlock}\n`;
+      const content = `extensions:\n${memorealLines.join('\n')}\n`;
       fs.writeFileSync(filePath, content, { mode: 0o600 });
       try {
         fs.chmodSync(filePath, 0o600);
@@ -682,20 +709,19 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
       return;
     }
 
-    const bakPath = filePath + '.bak';
-    fs.copyFileSync(filePath, bakPath);
-    try {
-      fs.chmodSync(bakPath, 0o600);
-    } catch {}
+    safeBackupFile(filePath, 0o600);
 
+    const eol = raw.includes('\r\n') ? '\r\n' : '\n';
     const lines = raw.split(/\r?\n/);
-    const extIndex = lines.findIndex((l) => /^\s*extensions:\s*$/.test(l));
+    const extIndex = lines.findIndex((l) =>
+      /^extensions:\s*(?:\{\s*\}|\[\s*\])?\s*(?:#.*)?$/.test(l)
+    );
 
     if (extIndex === -1) {
       const joined = raw.trimEnd();
       const finalContent = joined
-        ? `${joined}\n\nextensions:\n${memorealBlock}\n`
-        : `extensions:\n${memorealBlock}\n`;
+        ? `${joined}${eol}${eol}extensions:${eol}${memorealLines.join(eol)}${eol}`
+        : `extensions:${eol}${memorealLines.join(eol)}${eol}`;
       fs.writeFileSync(filePath, finalContent, { mode: 0o600 });
       try {
         fs.chmodSync(filePath, 0o600);
@@ -703,6 +729,8 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
       updated.push({ file: filePath, status: 'updated' });
       return;
     }
+
+    lines[extIndex] = 'extensions:';
 
     let memorealStart = -1;
     let memorealEnd = -1;
@@ -726,14 +754,14 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     }
 
     if (memorealStart !== -1) {
-      lines.splice(memorealStart, memorealEnd - memorealStart, memorealBlock);
+      lines.splice(memorealStart, memorealEnd - memorealStart, ...memorealLines);
     } else {
-      lines.splice(extIndex + 1, 0, memorealBlock);
+      lines.splice(extIndex + 1, 0, ...memorealLines);
     }
 
     fs.writeFileSync(
       filePath,
-      lines.join('\n') + (lines[lines.length - 1] === '' ? '' : '\n'),
+      lines.join(eol) + (lines[lines.length - 1] === '' ? '' : eol),
       { mode: 0o600 }
     );
     try {
@@ -971,26 +999,35 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     }
   }
 
-  // 15. Sourcegraph Amp: <xdgConfig>/amp/settings.json
-  const ampPath = path.join(xdgConfig, 'amp', 'settings.json');
-  const shouldTouchAmp =
-    fs.existsSync(ampPath) || fs.existsSync(path.dirname(ampPath)) || normalizedPreferred === 'amp';
-  if (shouldTouchAmp) {
-    const { parsed, isCreate, malformed } = readIdeJson(ampPath);
-    if (malformed) {
-      updated.push({ file: ampPath, status: 'skipped_malformed_json' });
-    } else {
-      const config = parsed || {};
-      config['amp.mcpServers'] = config['amp.mcpServers'] || {};
-      const memorealEntry = { url: mcpUrl };
-      if (cleanKey) {
-        memorealEntry.headers = { Authorization: `Bearer ${cleanKey}` };
+  // 15. Sourcegraph Amp: <xdgConfig>/amp/settings.json and win32 <appData>/amp/settings.json
+  const ampCandidates = [
+    path.join(xdgConfig, 'amp', 'settings.json'),
+    ...(isWin ? [path.join(appData, 'amp', 'settings.json')] : []),
+  ];
+  const uniqueAmpCandidates = [...new Set(ampCandidates)];
+
+  for (const aPath of uniqueAmpCandidates) {
+    const shouldTouchAmp =
+      fs.existsSync(aPath) ||
+      fs.existsSync(path.dirname(aPath)) ||
+      (aPath === uniqueAmpCandidates[0] && normalizedPreferred === 'amp');
+    if (shouldTouchAmp) {
+      const { parsed, isCreate, malformed } = readIdeJson(aPath);
+      if (malformed) {
+        updated.push({ file: aPath, status: 'skipped_malformed_json' });
+      } else {
+        const config = parsed || {};
+        config['amp.mcpServers'] = config['amp.mcpServers'] || {};
+        const memorealEntry = { url: mcpUrl };
+        if (cleanKey) {
+          memorealEntry.headers = { Authorization: `Bearer ${cleanKey}` };
+        }
+        config['amp.mcpServers'].memoreal = {
+          ...(config['amp.mcpServers'].memoreal || {}),
+          ...memorealEntry,
+        };
+        writeIdeJson(aPath, config, isCreate);
       }
-      config['amp.mcpServers'].memoreal = {
-        ...(config['amp.mcpServers'].memoreal || {}),
-        ...memorealEntry,
-      };
-      writeIdeJson(ampPath, config, isCreate);
     }
   }
 
@@ -1047,13 +1084,28 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
   function copyFileWithBak(srcFile, destFile, mode = 0o644) {
     if (!fs.existsSync(srcFile)) return false;
     fs.mkdirSync(path.dirname(destFile), { recursive: true });
-    const isCreate = !fs.existsSync(destFile);
-    if (!isCreate) {
-      const bakPath = destFile + '.bak';
-      fs.copyFileSync(destFile, bakPath);
+    let destExists = false;
+    try {
+      destExists = fs.existsSync(destFile) || fs.lstatSync(destFile);
+    } catch {}
+
+    if (destExists) {
       try {
-        fs.chmodSync(bakPath, fs.statSync(destFile).mode);
+        if (fs.realpathSync(srcFile) === fs.realpathSync(destFile)) {
+          return false;
+        }
       } catch {}
+      try {
+        if (fs.lstatSync(destFile).isSymbolicLink()) {
+          fs.unlinkSync(destFile);
+          destExists = false;
+        }
+      } catch {}
+    }
+
+    const isCreate = !destExists;
+    if (!isCreate) {
+      safeBackupFile(destFile, mode);
     }
     fs.copyFileSync(srcFile, destFile);
     if (mode !== undefined) {
@@ -1219,94 +1271,100 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
             status: 'skipped_malformed_json',
           });
         } else {
-          if (!isCreate) {
-            const bakPath = claudeSettingsPath + '.bak';
-            fs.copyFileSync(claudeSettingsPath, bakPath);
-            try {
-              fs.chmodSync(bakPath, fs.statSync(claudeSettingsPath).mode);
-            } catch {}
-          }
-          parsedSettings.hooks = parsedSettings.hooks || {};
-
-          for (const [eventName, eventGroups] of Object.entries(sourceHooks)) {
-            if (!Array.isArray(eventGroups)) continue;
-            if (!Array.isArray(parsedSettings.hooks[eventName])) {
-              parsedSettings.hooks[eventName] = [];
+          const forwardSlashedHome = resolvedHome.replace(/\\/g, '/');
+          if (/["`\r\n\0$]/.test(forwardSlashedHome)) {
+            skipped.push({
+              file: claudeSettingsPath,
+              status: 'skipped_unsafe_home_path',
+            });
+          } else {
+            if (!isCreate) {
+              safeBackupFile(claudeSettingsPath, fs.statSync(claudeSettingsPath).mode);
             }
-            const existingGroups = parsedSettings.hooks[eventName];
+            parsedSettings.hooks = parsedSettings.hooks || {};
 
-            for (const group of eventGroups) {
-              const matcher = group.matcher || '';
-              const hooksList = Array.isArray(group.hooks) ? group.hooks : [];
+            for (const [eventName, eventGroups] of Object.entries(sourceHooks)) {
+              if (!Array.isArray(eventGroups)) continue;
+              if (!/^[A-Za-z0-9_-]+$/.test(eventName)) continue;
 
-              const forwardSlashedHome = resolvedHome.replace(/\\/g, '/');
-              const matcherArg = matcher || 'all';
+              if (!Array.isArray(parsedSettings.hooks[eventName])) {
+                parsedSettings.hooks[eventName] = [];
+              }
+              const existingGroups = parsedSettings.hooks[eventName];
 
-              const nonDuplicateHooks = [];
+              for (const group of eventGroups) {
+                const matcher = group.matcher || '';
+                const hooksList = Array.isArray(group.hooks) ? group.hooks : [];
+                const matcherArg = matcher || 'all';
+                if (!/^[A-Za-z0-9_-]+$/.test(matcherArg)) continue;
 
-              for (const hook of hooksList) {
-                const marker = hook.command
-                  ? (hook.command.match(/\[(memoreal|memoria)-[^\]]+\]/)?.[0] || null)
-                  : null;
+                const nonDuplicateHooks = [];
 
-                const rewrittenCommand = marker
-                  ? `node "${forwardSlashedHome}/.memoreal/bin/memoreal-hook.mjs" ${eventName} ${matcherArg} ${marker}`
-                  : hook.command;
+                for (const hook of hooksList) {
+                  const marker = hook.command
+                    ? (hook.command.match(/\[(memoreal|memoria)-[^\]]+\]/)?.[0] || null)
+                    : null;
 
-                const targetHook = { ...hook, command: rewrittenCommand };
+                  const rewrittenCommand = marker
+                    ? `node "${forwardSlashedHome}/.memoreal/bin/memoreal-hook.mjs" ${eventName} ${matcherArg} "${marker}"`
+                    : hook.command;
 
-                let isDuplicate = false;
-                for (const eg of existingGroups) {
-                  if ((eg.matcher || '') !== matcher) continue;
-                  for (const eh of (eg.hooks || [])) {
-                    if (eh.command === rewrittenCommand) {
-                      isDuplicate = true;
-                      break;
-                    }
-                    if (marker && typeof eh.command === 'string') {
-                      const baseMarker = marker.replace('memoria-', 'memoreal-');
-                      if (eh.command.includes(marker) || eh.command.includes(baseMarker)) {
-                        eh.command = rewrittenCommand;
+                  const targetHook = { ...hook, command: rewrittenCommand };
+
+                  let isDuplicate = false;
+                  for (const eg of existingGroups) {
+                    if ((eg.matcher || '') !== matcher) continue;
+                    for (const eh of (eg.hooks || [])) {
+                      if (eh.command === rewrittenCommand) {
                         isDuplicate = true;
                         break;
                       }
+                      if (marker && typeof eh.command === 'string') {
+                        const memorealMarker = marker.replace('[memoria-', '[memoreal-');
+                        const legacyMarker = memorealMarker.replace('[memoreal-', '[memoria-');
+                        if (eh.command.includes(memorealMarker) || eh.command.includes(legacyMarker)) {
+                          eh.command = rewrittenCommand;
+                          isDuplicate = true;
+                          break;
+                        }
+                      }
                     }
+                    if (isDuplicate) break;
                   }
-                  if (isDuplicate) break;
+
+                  if (!isDuplicate) {
+                    nonDuplicateHooks.push(targetHook);
+                  }
                 }
 
-                if (!isDuplicate) {
-                  nonDuplicateHooks.push(targetHook);
+                if (nonDuplicateHooks.length === 0) continue;
+
+                const matchingGroup = existingGroups.find(
+                  (eg) => (eg.matcher || '') === matcher
+                );
+                if (matchingGroup) {
+                  matchingGroup.hooks = matchingGroup.hooks || [];
+                  matchingGroup.hooks.push(...nonDuplicateHooks);
+                } else {
+                  existingGroups.push({
+                    matcher,
+                    hooks: nonDuplicateHooks,
+                  });
                 }
-              }
-
-              if (nonDuplicateHooks.length === 0) continue;
-
-              const matchingGroup = existingGroups.find(
-                (eg) => (eg.matcher || '') === matcher
-              );
-              if (matchingGroup) {
-                matchingGroup.hooks = matchingGroup.hooks || [];
-                matchingGroup.hooks.push(...nonDuplicateHooks);
-              } else {
-                existingGroups.push({
-                  matcher,
-                  hooks: nonDuplicateHooks,
-                });
               }
             }
-          }
 
-          fs.mkdirSync(claudeDir, { recursive: true });
-          fs.writeFileSync(
-            claudeSettingsPath,
-            JSON.stringify(parsedSettings, null, 2) + '\n',
-            { mode: 0o600 }
-          );
-          try {
-            fs.chmodSync(claudeSettingsPath, 0o600);
-          } catch {}
-          recordAction(claudeSettingsPath, isCreate ? 'created' : 'updated');
+            fs.mkdirSync(claudeDir, { recursive: true });
+            fs.writeFileSync(
+              claudeSettingsPath,
+              JSON.stringify(parsedSettings, null, 2) + '\n',
+              { mode: 0o600 }
+            );
+            try {
+              fs.chmodSync(claudeSettingsPath, 0o600);
+            } catch {}
+            recordAction(claudeSettingsPath, isCreate ? 'created' : 'updated');
+          }
         }
       } catch {
         // Safe fallback if hooks.json cannot be read

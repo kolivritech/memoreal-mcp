@@ -61,7 +61,7 @@ export function resolveCloudConfig(customHome) {
         if (fs.existsSync(cfgPath)) {
           const raw = fs.readFileSync(cfgPath, "utf8")
           for (const line of raw.split(/\r?\n/)) {
-            const m = line.match(/^\s*([A-Za-z0-9_]+)\s*=\s*(.*)\s*$/)
+            const m = line.match(/^\s*(?:export\s+)?([A-Za-z0-9_]+)\s*=\s*(.*)\s*$/)
             if (!m) continue
             let val = m[2].trim()
             while ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
@@ -83,13 +83,13 @@ export function resolveCloudConfig(customHome) {
     process.env.MEMOREAL_URL ||
     process.env.MEMORIA_URL ||
     (!isExplicitEmptyAmbientKey ? (fileVars.MEMOREAL_URL || fileVars.MEMORIA_URL) : "") ||
-    "https://memoria.kolivri.com"
+    "https://memoreal.kolivri.com"
 
   const candidateUrl = rawUrl.replace(/\/v1\/mcp\/?$/, "").replace(/\/+$/, "")
   const isSafeUrl =
     /^https:\/\/[A-Za-z0-9._:-]+(\/[A-Za-z0-9._/-]*)?$/.test(candidateUrl) ||
     /^http:\/\/(localhost|127\.0\.0\.1)(:[0-9]+)?(\/[A-Za-z0-9._/-]*)?$/.test(candidateUrl)
-  const apiUrl = isSafeUrl ? candidateUrl : "https://memoria.kolivri.com"
+  const apiUrl = isSafeUrl ? candidateUrl : "https://memoreal.kolivri.com"
 
   const envCandidates = [
     process.env.MEMOREAL_API_KEY,
@@ -211,19 +211,36 @@ async function runHook() {
   }
 
   let ns = ""
-  const memorealNsBin = path.join(baseHome, ".memoreal", "bin", process.platform === "win32" ? "memoreal-ns.cmd" : "memoreal-ns")
-  const memoriaNsBin = path.join(baseHome, ".memoria", "bin", process.platform === "win32" ? "memoria-ns.cmd" : "memoria-ns")
-  if (fs.existsSync(memorealNsBin)) {
-    try {
-      ns = cp.execFileSync(memorealNsBin, [], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
-    } catch {}
-  } else if (fs.existsSync(memoriaNsBin)) {
-    try {
-      ns = cp.execFileSync(memoriaNsBin, [], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
-    } catch {}
-  }
-  if (!ns) {
-    ns = deriveNamespaceCrossOs(process.cwd())
+  if (process.platform === "win32") {
+    const memorealNsMjs = path.join(baseHome, ".memoreal", "bin", "memoreal-ns.mjs")
+    const memoriaNsMjs = path.join(baseHome, ".memoria", "bin", "memoria-ns.mjs")
+    if (fs.existsSync(memorealNsMjs)) {
+      try {
+        ns = cp.execFileSync(process.execPath, [memorealNsMjs], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
+      } catch {}
+    } else if (fs.existsSync(memoriaNsMjs)) {
+      try {
+        ns = cp.execFileSync(process.execPath, [memoriaNsMjs], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
+      } catch {}
+    }
+    if (!ns) {
+      ns = deriveNamespaceCrossOs(process.cwd())
+    }
+  } else {
+    const memorealNsBin = path.join(baseHome, ".memoreal", "bin", "memoreal-ns")
+    const memoriaNsBin = path.join(baseHome, ".memoria", "bin", "memoria-ns")
+    if (fs.existsSync(memorealNsBin)) {
+      try {
+        ns = cp.execFileSync(memorealNsBin, [], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
+      } catch {}
+    } else if (fs.existsSync(memoriaNsBin)) {
+      try {
+        ns = cp.execFileSync(memoriaNsBin, [], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
+      } catch {}
+    }
+    if (!ns) {
+      ns = deriveNamespaceCrossOs(process.cwd())
+    }
   }
 
   if (eventName === "SessionStart") {

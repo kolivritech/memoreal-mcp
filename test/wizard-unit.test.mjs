@@ -221,6 +221,9 @@ describe('wizard-unit', () => {
         'ftp://example.com',
         'https://example.com/foo"bar',
         'https://example.com/<script>',
+        'https://example.com/foo\\bar',
+        'https://example.com/foo`bar',
+        'https://example.com/foo\nbar',
       ];
       for (const url of invalidUrls) {
         const res = openUrlInBrowser(url, {
@@ -235,7 +238,7 @@ describe('wizard-unit', () => {
       assert.equal(spawned, false);
     });
 
-    it('spawns "open" on darwin, "cmd" on win32, and "xdg-open" on linux', () => {
+    it('spawns "open" on darwin, "rundll32" on win32, and "xdg-open" on linux', () => {
       const calls = [];
       const mockSpawn = (cmd, args, opts) => {
         calls.push({ cmd, args, opts });
@@ -1667,6 +1670,10 @@ describe('wizard-unit', () => {
       const ns4 = deriveProjectNamespace('/home/alice/repo/.codex/worktrees/feat-branch');
       assert.equal(ns4, '-home-alice-repo');
       assert.equal(ns4.includes(':'), false);
+
+      const ns5 = deriveProjectNamespace('C:\\Users\\alice\\repo\\');
+      assert.equal(ns5, 'C-Users-alice-repo');
+      assert.equal(ns5.endsWith('-'), false);
     });
   });
 

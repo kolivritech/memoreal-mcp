@@ -80,6 +80,8 @@ describe("WS-1: Windows Backslash & Linux XDG_CONFIG_HOME Support in OpenCode Ho
       assert.equal(deriveNamespace("C:\\Users\\alice\\repo"), "C-Users-alice-repo")
       assert.equal(deriveNamespace("C:/Users/alice/repo"), "C-Users-alice-repo")
       assert.equal(deriveNamespace("/home/alice/repo"), "-home-alice-repo")
+      assert.equal(deriveNamespace("/Users/alice/repo/"), "-Users-alice-repo")
+      assert.equal(deriveNamespace("C:\\Users\\alice\\repo\\"), "C-Users-alice-repo")
     })
   })
 
@@ -259,6 +261,30 @@ describe("WS-1: Windows Backslash & Linux XDG_CONFIG_HOME Support in OpenCode Ho
 
       const cfg = resolveCloudConfig()
       assert.equal(cfg.apiKey, "xdg_api_key_888")
+    })
+
+    test("resolves config with export prefix in config.env", () => {
+      const customHome = makeTempDir("export-home-")
+      const memDir = join(customHome, ".memoreal")
+      mkdirSync(memDir, { recursive: true })
+      writeFileSync(
+        join(memDir, "config.env"),
+        'export MEMOREAL_API_KEY="mem_dev_exported"\nexport MEMOREAL_API_URL="https://custom.memoria.kolivri.com"\n',
+        "utf8"
+      )
+
+      delete process.env.MEMOREAL_HOME
+      delete process.env.MEMOREAL_API_KEY
+      delete process.env.MEMORIA_API_KEY
+      delete process.env.MEMOREAL_API_URL
+      delete process.env.MEMORIA_API_URL
+      delete process.env.USERPROFILE
+      delete process.env.XDG_CONFIG_HOME
+      process.env.HOME = customHome
+
+      const cfg = resolveCloudConfig()
+      assert.equal(cfg.apiKey, "mem_dev_exported")
+      assert.equal(cfg.apiUrl, "https://custom.memoria.kolivri.com")
     })
   })
 

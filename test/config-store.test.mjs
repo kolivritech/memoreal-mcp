@@ -1156,14 +1156,14 @@ describe('config-store', () => {
       assert.equal(sessionStartCount1, 1);
       assert.equal(postToolUseCount1, 4);
 
-      // Verify cross-platform pure-Node hook command format
+      // Verify cross-platform pure-Node hook command format with quoted marker
       assert.match(
         parsed1.hooks.SessionStart[0].hooks[0].command,
-        /node ".*[\/\\]\.memoreal[\/\\]bin[\/\\]memoreal-hook\.mjs" SessionStart all \[memoreal-session-start\]/
+        /node ".*[\/\\]\.memoreal[\/\\]bin[\/\\]memoreal-hook\.mjs" SessionStart all "\[memoreal-session-start\]"/
       );
       assert.match(
         parsed1.hooks.PostToolUse[0].hooks[0].command,
-        /node ".*[\/\\]\.memoreal[\/\\]bin[\/\\]memoreal-hook\.mjs" PostToolUse TaskCreate \[memoreal-encode-task\]/
+        /node ".*[\/\\]\.memoreal[\/\\]bin[\/\\]memoreal-hook\.mjs" PostToolUse TaskCreate "\[memoreal-encode-task\]"/
       );
 
       // Add a custom user hook to verify it is preserved alongside Memoreal hooks
@@ -1431,6 +1431,148 @@ describe('config-store', () => {
       assert.equal(fs.existsSync(path.join(cleanProjectDir, 'CLAUDE.md')), false);
       assert.equal(fs.existsSync(path.join(cleanProjectDir, 'AGENTS.md')), false);
       assert.equal(fs.existsSync(path.join(cleanProjectDir, '.claude')), false);
+    });
+
+    it('preserves [[skills.config]] and [model] # comments when updating [mcp_servers."memoreal"] in Codex config.toml', () => {
+      const codexDir = path.join(tmpDir, '.codex');
+      fs.mkdirSync(codexDir, { recursive: true });
+      const configTomlPath = path.join(codexDir, 'config.toml');
+
+      const initialToml = [
+        '[mcp_servers."memoreal"]',
+        'url = "https://old.url"',
+        '',
+        '[[skills.config]]',
+        'path = "/foo"',
+        '',
+        '[model] # default',
+        'name = "gpt-4"',
+      ].join('\n') + '\n';
+
+      fs.writeFileSync(configTomlPath, initialToml);
+
+      configureDetectedIdes({
+        homeDir: tmpDir,
+        preferredTool: 'codex',
+        apiKey: 'mem_dev_codex_regression',
+        apiUrl: 'https://memoreal.kolivri.com',
+      });
+
+      const updated = fs.readFileSync(configTomlPath, 'utf8');
+      assert.match(updated, /\[\[skills\.config\]\]\r?\npath = "\/foo"/);
+      assert.match(updated, /\[model\] # default\r?\nname = "gpt-4"/);
+      assert.match(updated, /\[mcp_servers\.memoreal\]/);
+      assert.match(updated, /url = "https:\/\/memoreal\.kolivri\.com\/v1\/mcp"/);
+
+      // Verify mcp_servers.memoreal appears only once
+      const matches = updated.match(/\[mcp_servers\.memoreal\]/g);
+      assert.equal(matches.length, 1);
+    });
+
+    it('upserts Goose config.yaml initialized with extensions: {} # empty without duplicate extensions: key', () => {
+      const gooseDir = path.join(tmpDir, '.config', 'goose');
+      fs.mkdirSync(gooseDir, { recursive: true });
+      const gooseConfigPath = path.join(gooseDir, 'config.yaml');
+
+      fs.writeFileSync(gooseConfigPath, 'extensions: {} # empty\n');
+
+      configureDetectedIdes({
+        homeDir: tmpDir,
+        preferredTool: 'goose',
+        apiKey: 'mem_dev_goose_key',
+        apiUrl: 'https://memoreal.kolivri.com',
+      });
+
+      const updated = fs.readFileSync(gooseConfigPath, 'utf8');
+      const extMatches = updated.match(/^extensions:/gm);
+      assert.equal(extMatches.length, 1, 'Must only have 1 extensions: top-level key');
+      assert.match(updated, /name: memoreal/);
+      assert.match(updated, /type: stdio/);
+      assert.match(updated, /enabled: true/);
+      assert.match(updated, /MEMOREAL_API_KEY: mem_dev_goose_key/);
+    });
+
+    it('upgrades legacy [memoria-*] hook in-place with quoted marker and handles home paths with spaces', () => {
+      const spaceHome = path.join(tmpDir, 'Jane Doe');
+      const claudeDir = path.join(spaceHome, '.claude');
+      fs.mkdirSync(claudeDir, { recursive: true });
+
+      const settingsPath = path.join(claudeDir, 'settings.json');
+      fs.writeFileSync(
+        settingsPath,
+        JSON.stringify({
+          hooks: {
+            SessionStart: [
+              {
+                matcher: '',
+                hooks: [{ type: 'command', command: 'node "/old/path" SessionStart all [memoria-session-start]' }],
+              },
+            ],
+          },
+        })
+      );
+
+      provisionMemorealAgentAssets({ homeDir: spaceHome });
+
+      const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      assert.equal(parsed.hooks.SessionStart.length, 1, 'Must upgrade in-place without duplicate hook group');
+      const hookCmd = parsed.hooks.SessionStart[0].hooks[0].command;
+
+      // Verify quoted marker and space in path
+      assert.ok(hookCmd.includes('Jane Doe'));
+      assert.ok(hookCmd.includes('"[memoreal-session-start]"'));
+
+      // Verify executable via shell without syntax errors
+      const shResult = execFileSync('sh', ['-c', `printf "%s" '${hookCmd}'`], { encoding: 'utf8' });
+      assert.equal(shResult, hookCmd);
+
+      if (fs.existsSync('/bin/zsh')) {
+        const zshResult = execFileSync('/bin/zsh', ['-c', `printf "%s" '${hookCmd}'`], { encoding: 'utf8' });
+        assert.equal(zshResult, hookCmd);
+      }
+    });
+
+    it('preserves user custom properties in Cline settings and safely unlinks symlinked .bak', () => {
+      const osPaths = resolveOsPaths({ homeDir: tmpDir });
+      const vscodeStorage = osPaths.vscodeGlobalStorage;
+      const clineDir = path.join(vscodeStorage, 'saoudrizwan.claude-dev', 'settings');
+      fs.mkdirSync(clineDir, { recursive: true });
+
+      const clinePath = path.join(clineDir, 'cline_mcp_settings.json');
+      fs.writeFileSync(
+        clinePath,
+        JSON.stringify({
+          mcpServers: {
+            memoreal: {
+              alwaysAllow: ['recall_memories'],
+              disabled: false,
+            },
+          },
+        })
+      );
+
+      // Create a victim file and point cline_mcp_settings.json.bak to it via symlink
+      const victimFile = path.join(tmpDir, 'victim.txt');
+      fs.writeFileSync(victimFile, 'DO_NOT_OVERWRITE');
+      const bakSymlink = clinePath + '.bak';
+      fs.symlinkSync(victimFile, bakSymlink);
+
+      configureDetectedIdes({
+        homeDir: tmpDir,
+        preferredTool: 'cline',
+        apiKey: 'mem_dev_cline_key',
+        apiUrl: 'https://memoreal.kolivri.com',
+      });
+
+      const parsed = JSON.parse(fs.readFileSync(clinePath, 'utf8'));
+      // Custom user properties preserved
+      assert.deepEqual(parsed.mcpServers.memoreal.alwaysAllow, ['recall_memories']);
+      assert.equal(parsed.mcpServers.memoreal.disabled, false);
+      assert.equal(parsed.mcpServers.memoreal.env.MEMOREAL_API_KEY, 'mem_dev_cline_key');
+
+      // Symlink was safely unlinked, victim file preserved
+      assert.equal(fs.readFileSync(victimFile, 'utf8'), 'DO_NOT_OVERWRITE');
+      assert.equal(fs.lstatSync(bakSymlink).isSymbolicLink(), false);
     });
 
     it('never crashes when optional dirs are absent', () => {
