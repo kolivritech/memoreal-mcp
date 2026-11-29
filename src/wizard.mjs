@@ -19,11 +19,23 @@ export function normalizeClientToolSlug(rawName) {
   const trimmed = rawName.trim();
   if (/opencode/i.test(trimmed)) return 'opencode';
   if (/cursor/i.test(trimmed)) return 'cursor';
+  if (/claude[-_\s]*desktop/i.test(trimmed)) return 'claude-desktop';
   if (/claude[-_\s]*code|claude[-_\s]*cli|^claude$/i.test(trimmed)) return 'claude-code';
   if (/visual\s*studio\s*code|\bvscode\b|vs[-_\s]*code|copilot/i.test(trimmed)) return 'vscode';
   if (/windsurf|codeium/i.test(trimmed)) return 'windsurf';
   if (/\bzed\b/i.test(trimmed)) return 'zed';
-  if (/\bcodex\b/i.test(trimmed)) return 'codex';
+  if (/\b(?:openai[-_\s]*)?codex\b/i.test(trimmed)) return 'codex';
+  if (/\bgemini(?:[-_\s]*cli)?\b/i.test(trimmed)) return 'gemini';
+  if (/\broo(?:[-_\s]*(?:code|cline))?\b/i.test(trimmed)) return 'roo-code';
+  if (/\bkilo(?:[-_\s]*code)?\b/i.test(trimmed)) return 'kilo-code';
+  if (/\bcline\b|claude[-_\s]*dev/i.test(trimmed)) return 'cline';
+  if (/\bcontinue(?:[-_\s]*dev)?\b/i.test(trimmed)) return 'continue';
+  if (/\bgoose\b/i.test(trimmed)) return 'goose';
+  if (/\b(?:sourcegraph[-_\s]*)?amp\b/i.test(trimmed)) return 'amp';
+  if (/\bkiro\b/i.test(trimmed)) return 'kiro';
+  if (/\bamazon[-_\s]*q\b|\bamazonq\b|^q[-_\s]*cli$|^q$/i.test(trimmed)) return 'amazon-q';
+  if (/\btrae\b/i.test(trimmed)) return 'trae';
+  if (/\baider\b/i.test(trimmed)) return 'aider';
   return '';
 }
 
@@ -101,8 +113,11 @@ export function openUrlInBrowser(url, options = {}) {
     cmd = 'open';
     args = [targetUrl];
   } else if (platform === 'win32') {
-    cmd = 'cmd';
-    args = ['/c', 'start', '', targetUrl];
+    cmd = 'rundll32';
+    args = ['url.dll,FileProtocolHandler', targetUrl];
+  } else if (platform === 'linux' && (env.WSL_DISTRO_NAME || env.WSL_INTEROP)) {
+    cmd = 'rundll32.exe';
+    args = ['url.dll,FileProtocolHandler', targetUrl];
   } else {
     cmd = 'xdg-open';
     args = [targetUrl];
@@ -467,12 +482,14 @@ export function createConnectWizardController(options = {}) {
               homeDir,
               env,
               preferredTool: toolSlug,
+              platform,
             });
             provisionMemorealAgentAssets({
               homeDir,
               projectDir: options.projectDir,
               env,
               preferredTool: toolSlug,
+              platform,
             });
             const cleanWs = sanitizeWorkspaceMetadata(pollData.workspace);
             state.status = 'connected';
@@ -706,7 +723,7 @@ export async function runCliSetupWizard(options = {}) {
       '  --no-browser        Do not launch browser automatically\n' +
       '  --no-bootstrap      Skip automatic repo cold-start memory indexing\n' +
       '  --key <api-key>     Configure using an existing Memoreal API key\n' +
-      '  --tool <slug>       Preferred IDE tool (cursor, opencode, claude-code, vscode, etc.)\n' +
+      '  --tool <slug>       Preferred IDE tool (codex, claude-code, cursor, opencode, windsurf, vscode, zed, gemini, cline, roo-code, kilo-code, continue, goose, amp, kiro, amazon-q, trae, aider)\n' +
       '  --api-url <url>     Custom Memoreal Cloud API URL\n' +
       '  --help, -h          Show this help message\n'
     );
@@ -796,6 +813,7 @@ export async function runCliSetupWizard(options = {}) {
       homeDir,
       env,
       preferredTool: toolSlug,
+      platform,
     });
 
     const targetProjectDir = options.projectDir ?? (options.homeDir ? options.homeDir : process.cwd());
@@ -804,6 +822,7 @@ export async function runCliSetupWizard(options = {}) {
       projectDir: targetProjectDir,
       env,
       preferredTool: toolSlug,
+      platform,
     });
 
     let bootstrapResult = null;
@@ -942,6 +961,7 @@ export async function runCliSetupWizard(options = {}) {
     homeDir,
     env,
     preferredTool: toolSlug,
+    platform,
   });
 
   const targetProjectDir = options.projectDir ?? (options.homeDir ? options.homeDir : process.cwd());
@@ -950,6 +970,7 @@ export async function runCliSetupWizard(options = {}) {
     projectDir: targetProjectDir,
     env,
     preferredTool: toolSlug,
+    platform,
   });
 
   let bootstrapResult = null;

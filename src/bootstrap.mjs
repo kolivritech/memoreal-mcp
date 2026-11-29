@@ -103,6 +103,7 @@ const SKIP_DIRS = new Set([
   '.opencode',
   '.cursor',
   '.vscode',
+  '.codex',
   '.next',
   '.turbo',
   'coverage',
@@ -304,7 +305,8 @@ function stripWorktreeSuffix(p) {
   return p
     .replace(/\/\.worktrees(\/.*)?$/, '')
     .replace(/\/\.claude\/worktrees(\/.*)?$/, '')
-    .replace(/\/\.opencode\/worktrees(\/.*)?$/, '');
+    .replace(/\/\.opencode\/worktrees(\/.*)?$/, '')
+    .replace(/\/\.codex\/worktrees(\/.*)?$/, '');
 }
 
 function resolveGitRoot(targetDir) {
@@ -325,17 +327,19 @@ export function deriveProjectNamespace(projectDir, explicitNamespace) {
     let ns = explicitNamespace.trim();
     ns = stripWorktreeSuffix(ns.replace(/\\/g, '/'));
     ns = ns.replace(/^org:+/, '');
-    return ns.replace(/\//g, '-');
+    return ns.replace(/:\//g, '-').replace(/:/g, '-').replace(/\//g, '-');
   }
 
-  const rawDir = projectDir ? path.resolve(projectDir) : process.cwd();
+  const rawDir = projectDir
+    ? (typeof projectDir === 'string' && /^[a-zA-Z]:[\\/]/.test(projectDir) ? projectDir : path.resolve(projectDir))
+    : process.cwd();
   const gitRoot = resolveGitRoot(rawDir);
   let p = stripWorktreeSuffix(rawDir.replace(/\\/g, '/'));
   if (gitRoot && gitRoot !== rawDir) {
     const strippedGitRoot = stripWorktreeSuffix(gitRoot.replace(/\\/g, '/'));
     p = strippedGitRoot || p;
   }
-  p = p.replace(/\//g, '-');
+  p = p.replace(/:\//g, '-').replace(/:/g, '-').replace(/\//g, '-');
   p = p.replace(/^org:+/, '');
   return p;
 }

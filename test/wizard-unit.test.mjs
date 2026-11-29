@@ -15,6 +15,7 @@ import {
   promptHidden,
   verifyApiKeyAuth,
 } from '../src/wizard.mjs';
+import { deriveProjectNamespace } from '../src/bootstrap.mjs';
 
 describe('wizard-unit', () => {
   let tmpHome;
@@ -31,23 +32,67 @@ describe('wizard-unit', () => {
 
   describe('normalizeClientToolSlug', () => {
     it('normalizes common IDE and assistant names case-insensitively', () => {
+      // OpenCode
       assert.equal(normalizeClientToolSlug('OpenCode'), 'opencode');
       assert.equal(normalizeClientToolSlug('opencode-ai'), 'opencode');
+      // Cursor
       assert.equal(normalizeClientToolSlug('Cursor'), 'cursor');
       assert.equal(normalizeClientToolSlug('cursor-agent'), 'cursor');
+      // Claude Code
       assert.equal(normalizeClientToolSlug('Claude Code'), 'claude-code');
       assert.equal(normalizeClientToolSlug('claude_code'), 'claude-code');
       assert.equal(normalizeClientToolSlug('claude-cli'), 'claude-code');
       assert.equal(normalizeClientToolSlug('claude'), 'claude-code');
+      // Claude Desktop
+      assert.equal(normalizeClientToolSlug('Claude Desktop'), 'claude-desktop');
+      assert.equal(normalizeClientToolSlug('claude-desktop'), 'claude-desktop');
+      // VS Code
       assert.equal(normalizeClientToolSlug('Visual Studio Code'), 'vscode');
       assert.equal(normalizeClientToolSlug('vscode'), 'vscode');
       assert.equal(normalizeClientToolSlug('VS Code'), 'vscode');
       assert.equal(normalizeClientToolSlug('copilot'), 'vscode');
+      // Windsurf
       assert.equal(normalizeClientToolSlug('Windsurf'), 'windsurf');
       assert.equal(normalizeClientToolSlug('Codeium Windsurf'), 'windsurf');
+      // Zed
       assert.equal(normalizeClientToolSlug('Zed'), 'zed');
+      // Codex
       assert.equal(normalizeClientToolSlug('Codex'), 'codex');
       assert.equal(normalizeClientToolSlug('codex-cli'), 'codex');
+      assert.equal(normalizeClientToolSlug('openai-codex'), 'codex');
+      // Gemini
+      assert.equal(normalizeClientToolSlug('Gemini'), 'gemini');
+      assert.equal(normalizeClientToolSlug('gemini-cli'), 'gemini');
+      // Roo Code
+      assert.equal(normalizeClientToolSlug('Roo Code'), 'roo-code');
+      assert.equal(normalizeClientToolSlug('roo-code'), 'roo-code');
+      assert.equal(normalizeClientToolSlug('roo-cline'), 'roo-code');
+      // Kilo Code
+      assert.equal(normalizeClientToolSlug('Kilo Code'), 'kilo-code');
+      assert.equal(normalizeClientToolSlug('kilo-code'), 'kilo-code');
+      // Cline
+      assert.equal(normalizeClientToolSlug('Cline'), 'cline');
+      assert.equal(normalizeClientToolSlug('claude-dev'), 'cline');
+      // Continue
+      assert.equal(normalizeClientToolSlug('Continue'), 'continue');
+      assert.equal(normalizeClientToolSlug('continue-dev'), 'continue');
+      // Goose
+      assert.equal(normalizeClientToolSlug('Goose'), 'goose');
+      assert.equal(normalizeClientToolSlug('goose-cli'), 'goose');
+      // Amp
+      assert.equal(normalizeClientToolSlug('Amp'), 'amp');
+      assert.equal(normalizeClientToolSlug('sourcegraph-amp'), 'amp');
+      // Kiro
+      assert.equal(normalizeClientToolSlug('Kiro'), 'kiro');
+      // Amazon Q
+      assert.equal(normalizeClientToolSlug('Amazon Q'), 'amazon-q');
+      assert.equal(normalizeClientToolSlug('amazon-q'), 'amazon-q');
+      assert.equal(normalizeClientToolSlug('q-cli'), 'amazon-q');
+      assert.equal(normalizeClientToolSlug('q'), 'amazon-q');
+      // Trae
+      assert.equal(normalizeClientToolSlug('Trae'), 'trae');
+      // Aider
+      assert.equal(normalizeClientToolSlug('Aider'), 'aider');
     });
 
     it('returns empty string for unrecognized or invalid input', () => {
@@ -219,8 +264,8 @@ describe('wizard-unit', () => {
       });
       assert.equal(resWin32, true);
       assert.deepEqual(calls[1], {
-        cmd: 'cmd',
-        args: ['/c', 'start', '', testUrl],
+        cmd: 'rundll32',
+        args: ['url.dll,FileProtocolHandler', testUrl],
         opts: { detached: true, stdio: 'ignore' },
       });
 
@@ -234,6 +279,64 @@ describe('wizard-unit', () => {
       assert.deepEqual(calls[2], {
         cmd: 'xdg-open',
         args: [testUrl],
+        opts: { detached: true, stdio: 'ignore' },
+      });
+    });
+
+    it('spawns "rundll32" on win32 preserving query strings with "&" without cmd.exe splitting', () => {
+      const calls = [];
+      const mockSpawn = (cmd, args, opts) => {
+        calls.push({ cmd, args, opts });
+        return { on: () => {}, unref: () => {} };
+      };
+
+      const multiQueryUrl = 'https://memoreal.kolivri.com/connect?code=ABCD-1234&tool=codex&client=terminal';
+      const res = openUrlInBrowser(multiQueryUrl, {
+        platform: 'win32',
+        env: {},
+        spawnImpl: mockSpawn,
+      });
+
+      assert.equal(res, true);
+      assert.deepEqual(calls[0], {
+        cmd: 'rundll32',
+        args: ['url.dll,FileProtocolHandler', multiQueryUrl],
+        opts: { detached: true, stdio: 'ignore' },
+      });
+    });
+
+    it('spawns "rundll32.exe" on WSL Linux with WSL_DISTRO_NAME or WSL_INTEROP', () => {
+      const calls = [];
+      const mockSpawn = (cmd, args, opts) => {
+        calls.push({ cmd, args, opts });
+        return { on: () => {}, unref: () => {} };
+      };
+
+      const testUrl = 'https://memoreal.kolivri.com/connect?code=WSL-5678&tool=codex';
+
+      // WSL with WSL_DISTRO_NAME
+      const resDistro = openUrlInBrowser(testUrl, {
+        platform: 'linux',
+        env: { WSL_DISTRO_NAME: 'Ubuntu' },
+        spawnImpl: mockSpawn,
+      });
+      assert.equal(resDistro, true);
+      assert.deepEqual(calls[0], {
+        cmd: 'rundll32.exe',
+        args: ['url.dll,FileProtocolHandler', testUrl],
+        opts: { detached: true, stdio: 'ignore' },
+      });
+
+      // WSL with WSL_INTEROP
+      const resInterop = openUrlInBrowser(testUrl, {
+        platform: 'linux',
+        env: { WSL_INTEROP: '/run/WSL/1_interop' },
+        spawnImpl: mockSpawn,
+      });
+      assert.equal(resInterop, true);
+      assert.deepEqual(calls[1], {
+        cmd: 'rundll32.exe',
+        args: ['url.dll,FileProtocolHandler', testUrl],
         opts: { detached: true, stdio: 'ignore' },
       });
     });
@@ -801,6 +904,7 @@ describe('wizard-unit', () => {
       assert.match(outputText, /Usage: memoreal-mcp setup/);
       assert.match(outputText, /--browser/);
       assert.match(outputText, /--key/);
+      assert.match(outputText, /codex, claude-code, cursor/);
     });
 
     it('--key flow: saves 0600 config, updates IDEs, and verifies health without printing secret', async () => {
@@ -1539,6 +1643,26 @@ describe('wizard-unit', () => {
       assert.equal(rawMode, false, 'rawMode must be restored to false');
       assert.match(writtenOutput, /Enter key: /);
       assert.match(writtenOutput, /\n/);
+    });
+  });
+
+  describe('Windows and worktree namespace derivation', () => {
+    it('strips /.codex/worktrees/* and converts Windows drive colons so namespaces have zero ":"', () => {
+      const ns1 = deriveProjectNamespace('C:\\Users\\alice\\repo\\.codex\\worktrees\\feat');
+      assert.equal(ns1, 'C-Users-alice-repo');
+      assert.equal(ns1.includes(':'), false);
+
+      const ns2 = deriveProjectNamespace('C:\\Users\\alice\\repo\\.codex\\worktrees\\feat-1\\sub');
+      assert.equal(ns2, 'C-Users-alice-repo');
+      assert.equal(ns2.includes(':'), false);
+
+      const ns3 = deriveProjectNamespace(undefined, 'C:\\Users\\alice\\repo\\.codex\\worktrees\\feat');
+      assert.equal(ns3, 'C-Users-alice-repo');
+      assert.equal(ns3.includes(':'), false);
+
+      const ns4 = deriveProjectNamespace('/home/alice/repo/.codex/worktrees/feat-branch');
+      assert.equal(ns4, '-home-alice-repo');
+      assert.equal(ns4.includes(':'), false);
     });
   });
 });
