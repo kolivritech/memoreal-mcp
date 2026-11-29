@@ -221,3 +221,12 @@ Today: 2026-11-30
   ]
 }
 ```
+
+---
+
+## Implementation Results
+
+- **Wave 0 (`WS-0`, `WS-2`, `WS-3`, `WS-4`)**: Merged `.claude-plugin/plugin.json` (`package.json#files`), the interactive 3-option TTY device-pairing wizard + placeholder normalization + `node` fallback in `install.sh`, zero-stdout-secret bash RFC 8628 fallback in `skills/{memoreal,memoria}-connect/SKILL.md`, `[memoreal-setup-wizard]` + `401` recovery in `agents/{memoreal,memoria}.md`, HTTP `401` wizard recovery & `MEMOREAL_FORCE_UNREGISTERED=1` in `bin/memoreal-hook.mjs` & `hooks/hooks.json`, and `.memoreal-namespace`/`.memoria-namespace` worktree ancestor lookup + `<opencodeDir>/bin/memoreal-ns.mjs` co-provisioning (`164/164` passing).
+- **Wave 1 (`WS-1`)**: Unified `opencode/memoreal-hooks.js` directly onto `bin/memoreal-ns.mjs` via top-level dynamic ESM `import(...)`, removing `1,011` net duplicated lines (`475` lines total vs `1,723` previously) while exporting all 21 canonical + legacy symbols and adding HTTP `401` wizard recovery & `MEMOREAL_FORCE_UNREGISTERED=1` (`73/73` passing).
+- **Wave 2 (`WS-5`)**: Verified end-to-end across `test/unified-plugin-parity.e2e.test.mjs` (`6/6` passing) and full `npm test` (`346/346` passing across `62` suites, `0` failures; `npm pack --dry-run` `42` files).
+
