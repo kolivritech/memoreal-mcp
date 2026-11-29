@@ -979,9 +979,13 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
   }
 
   // 16. AWS Kiro: <resolvedHome>/.kiro/settings/mcp.json
-  const kiroPath = path.join(resolvedHome, '.kiro', 'settings', 'mcp.json');
+  const kiroDir = path.join(resolvedHome, '.kiro');
+  const kiroPath = path.join(kiroDir, 'settings', 'mcp.json');
   const shouldTouchKiro =
-    fs.existsSync(kiroPath) || fs.existsSync(path.dirname(kiroPath)) || normalizedPreferred === 'kiro';
+    fs.existsSync(kiroPath) ||
+    fs.existsSync(path.dirname(kiroPath)) ||
+    fs.existsSync(kiroDir) ||
+    normalizedPreferred === 'kiro';
   handleMcpServersIde(kiroPath, shouldTouchKiro);
 
   // 17. Amazon Q: <resolvedHome>/.aws/amazonq/mcp.json
@@ -1411,13 +1415,6 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
       upsertMarkdownWithBak(rooRules);
     }
   }
-
-  return {
-    provisioned,
-    updated,
-    skipped,
-  };
-}
 
   return {
     provisioned,
