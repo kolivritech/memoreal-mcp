@@ -4,6 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import cp from "node:child_process"
+import http from "node:http"
 
 import {
   isPlaceholderApiKey as isPlaceholderDirect,
@@ -728,6 +729,92 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
       assert.equal(res.stderr, "")
       assert.match(res.stdout, /\[memoreal-recall-doc\] Reading: README\.md/)
       assert.match(res.stdout, new RegExp(`\\(namespace: ${expectedNs}\\)`))
+    })
+
+    test("hooks.json SessionStart: sends correct payload to /v1/memories/context when API is online", async () => {
+      let p = process.cwd()
+      p = p.replace(/\/\.worktrees\/.*$/, "").replace(/\/\.claude\/worktrees\/.*$/, "").replace(/\/\.opencode\/worktrees\/.*$/, "").replace(/\/\.codex\/worktrees\/.*$/, "")
+      const expectedNs = p.replace(/\//g, "-")
+
+      let recordedBody = null
+      const server = http.createServer((req, res) => {
+        if (req.method === "GET" && req.url === "/v1/health") {
+          const payload = JSON.stringify({ status: "ok" })
+          res.writeHead(200, {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(payload),
+            "Connection": "close",
+          })
+          res.end(payload)
+          return
+        }
+        if (req.method === "POST" && req.url === "/v1/memories/context") {
+          let body = ""
+          req.on("data", (chunk) => {
+            body += chunk
+          })
+          req.on("end", () => {
+            try {
+              recordedBody = JSON.parse(body)
+            } catch {}
+            const resp = "mock context response"
+            res.writeHead(200, {
+              "Content-Type": "text/plain",
+              "Content-Length": Buffer.byteLength(resp),
+              "Connection": "close",
+            })
+            res.end(resp)
+          })
+          return
+        }
+        res.writeHead(404, { "Connection": "close" })
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+      const localApiUrl = `http://127.0.0.1:${port}`
+
+      try {
+        const cmd = hooksData.hooks.SessionStart[0].hooks[0].command
+        const child = cp.spawn("sh", ["-c", cmd], {
+          env: {
+            ...process.env,
+            MEMOREAL_HOME: tempHome,
+            MEMOREAL_API_KEY: "mem_dev_valid_token_for_server",
+            MEMOREAL_API_URL: localApiUrl,
+            no_proxy: "*",
+            NO_PROXY: "*",
+          },
+        })
+
+        let stdout = ""
+        let stderr = ""
+        child.stdout.on("data", (d) => {
+          stdout += d
+        })
+        child.stderr.on("data", (d) => {
+          stderr += d
+        })
+
+        const exitCode = await new Promise((resolve, reject) => {
+          child.on("error", reject)
+          child.on("close", resolve)
+        })
+
+        assert.equal(exitCode, 0)
+        assert.equal(stderr, "")
+        assert.ok(recordedBody, "Server must have received POST /v1/memories/context")
+        assert.equal(recordedBody.namespace, expectedNs)
+        assert.equal(typeof recordedBody.query, "string")
+        assert.ok(recordedBody.query.includes("previous tasks"), "Query must include previous tasks")
+        assert.equal(recordedBody.token_budget, 4096)
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
     })
   })
 

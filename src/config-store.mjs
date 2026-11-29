@@ -1151,18 +1151,29 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
     const rawBlockContent = getMemorealMarkdownBlock();
     if (!rawBlockContent) return;
     fs.mkdirSync(path.dirname(targetFile), { recursive: true });
-    const isCreate = !fs.existsSync(targetFile);
+
+    let targetExists = false;
+    try {
+      targetExists = fs.existsSync(targetFile) || fs.lstatSync(targetFile);
+    } catch {}
+
+    if (targetExists) {
+      try {
+        if (fs.lstatSync(targetFile).isSymbolicLink()) {
+          fs.unlinkSync(targetFile);
+          targetExists = false;
+        }
+      } catch {}
+    }
+
+    const isCreate = !targetExists;
     if (!isCreate) {
       const existing = fs.readFileSync(targetFile, 'utf8');
       const eol = existing.includes('\r\n') ? '\r\n' : '\n';
       const blockContent =
         eol === '\r\n' ? rawBlockContent.replace(/\r?\n/g, '\r\n') : rawBlockContent;
 
-      const bakPath = targetFile + '.bak';
-      fs.copyFileSync(targetFile, bakPath);
-      try {
-        fs.chmodSync(bakPath, fs.statSync(targetFile).mode);
-      } catch {}
+      safeBackupFile(targetFile, fs.lstatSync(targetFile).mode);
 
       const memorealRegex = /<!-- memoreal:start -->[\s\S]*?<!-- memoreal:end -->/;
       const memoriaRegex = /<!-- memoria:start -->[\s\S]*?<!-- memoria:end -->/;

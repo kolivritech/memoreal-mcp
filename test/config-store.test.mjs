@@ -1575,6 +1575,29 @@ describe('config-store', () => {
       assert.equal(fs.lstatSync(bakSymlink).isSymbolicLink(), false);
     });
 
+    it('safely unlinks symlinked CLAUDE.md.bak without overwriting symlink target in provisionMemorealAgentAssets', () => {
+      const claudeDir = path.join(tmpDir, '.claude');
+      fs.mkdirSync(claudeDir, { recursive: true });
+
+      const claudeMdPath = path.join(claudeDir, 'CLAUDE.md');
+      fs.writeFileSync(claudeMdPath, '# Existing instructions\n');
+
+      const victimFile = path.join(tmpDir, 'sensitive-victim.txt');
+      fs.writeFileSync(victimFile, 'SENSITIVE_DATA_DO_NOT_CORRUPT');
+
+      const bakSymlink = claudeMdPath + '.bak';
+      fs.symlinkSync(victimFile, bakSymlink);
+
+      provisionMemorealAgentAssets({ homeDir: tmpDir });
+
+      // Victim file is not overwritten
+      assert.equal(fs.readFileSync(victimFile, 'utf8'), 'SENSITIVE_DATA_DO_NOT_CORRUPT');
+
+      // The .bak file is now a real file, not a symlink
+      assert.equal(fs.lstatSync(bakSymlink).isSymbolicLink(), false);
+      assert.match(fs.readFileSync(bakSymlink, 'utf8'), /# Existing instructions/);
+    });
+
     it('never crashes when optional dirs are absent', () => {
       // Empty homeDir with no IDE directories
       const isolatedHome = path.join(tmpDir, 'empty-home');
