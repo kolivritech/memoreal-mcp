@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   MCP_TOOLS,
   MCP_SERVER_INSTRUCTIONS,
@@ -211,6 +212,59 @@ describe('MCP Tools 32-Tool Schema & Glama TDQS Suite', () => {
         MCP_SERVER_INSTRUCTIONS.includes('navigate') &&
         MCP_SERVER_INSTRUCTIONS.includes('get_hierarchy'),
       'MCP_SERVER_INSTRUCTIONS must reference deterministic code-intelligence tools'
+    );
+  });
+
+  it('verifies CLAUDE.md, rules/memoreal.mdc, and MCP_SERVER_INSTRUCTIONS document automatic manifest namespace resolution and omit org prefix', () => {
+    assert.ok(
+      MCP_SERVER_INSTRUCTIONS.includes('namespace auto-resolves from the repository manifest/git root when omitted'),
+      'MCP_SERVER_INSTRUCTIONS must document automatic manifest namespace resolution'
+    );
+    assert.ok(
+      !MCP_SERVER_INSTRUCTIONS.includes('org:'),
+      'MCP_SERVER_INSTRUCTIONS must not instruct org: prefix'
+    );
+
+    const claudeMd = readFileSync(new URL('../CLAUDE.md', import.meta.url), 'utf8');
+    assert.ok(
+      claudeMd.includes('automatically resolves the canonical project namespace from repository manifests'),
+      'CLAUDE.md must document automatic manifest namespace resolution'
+    );
+    assert.ok(
+      !claudeMd.includes('replacing `/` with `-`'),
+      'CLAUDE.md must not instruct legacy slash replacement'
+    );
+    assert.ok(
+      claudeMd.includes('Never prepend an `org:` prefix'),
+      'CLAUDE.md must forbid org: prefix'
+    );
+
+    const rulesMdc = readFileSync(new URL('../rules/memoreal.mdc', import.meta.url), 'utf8');
+    assert.ok(
+      rulesMdc.includes('automatically resolves canonical project `namespace` from repository manifests'),
+      'rules/memoreal.mdc must document automatic manifest namespace resolution'
+    );
+    assert.ok(
+      !rulesMdc.includes('replacing `/` with `-`'),
+      'rules/memoreal.mdc must not instruct legacy slash replacement'
+    );
+    assert.ok(
+      rulesMdc.includes('without `org:` prefix'),
+      'rules/memoreal.mdc must forbid org: prefix'
+    );
+
+    const memoriaMdc = readFileSync(new URL('../rules/memoria.mdc', import.meta.url), 'utf8');
+    assert.ok(
+      memoriaMdc.includes('automatically resolves the canonical project namespace from repository manifests'),
+      'rules/memoria.mdc must document automatic manifest namespace resolution'
+    );
+    assert.ok(
+      !memoriaMdc.includes('replacing `/` with `-`'),
+      'rules/memoria.mdc must not instruct legacy slash replacement'
+    );
+    assert.ok(
+      memoriaMdc.includes('omitting any `org:` prefix'),
+      'rules/memoria.mdc must forbid org: prefix'
     );
   });
 });

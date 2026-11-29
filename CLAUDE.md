@@ -34,17 +34,17 @@ Indexed namespaces (e.g. `code/{project}`) are a containment map: **project → 
 
 1. **Turn-1 Indexing**: If working on an unindexed repository or fresh clone, call `bootstrap_project` with `{ project_dir }` to index markdown guidance and top-level code symbols.
 2. **Context Load**: On every new session, load context by calling `build_context` with:
-   - `namespace`: canonical project namespace (see below)
+   - `namespace`: canonical project namespace (optional; auto-resolves when omitted, see below)
    - `query`: "previous tasks, plans, pending work, key decisions, progress, recent context"
    - `token_budget`: 4096
 3. **Engine Health**: Call `health` in parallel to verify Cloud engine connectivity.
 
 ### Namespace Derivation
 
-All Memoreal operations require a namespace. Derive it from the repository root (or current working directory) by replacing `/` with `-`.
-- **Worktree Stripping**: Always strip any worktree path components (`/.worktrees/*`, `/.claude/worktrees/*`, `/.opencode/worktrees/*`).
+All Memoreal operations require a namespace. The Memoreal MCP plugin automatically resolves the canonical project namespace from repository manifests (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, `pom.xml`, etc., across 32 ecosystems), `.memoreal-namespace`, git remotes, and git worktrees — so agents can either omit `namespace` to let the MCP server resolve it automatically or pass the canonical project slug from `memoreal-ns`.
+- **Worktree Stripping**: Always strip any worktree path components (`/.worktrees/*`, `/.claude/worktrees/*`, `/.opencode/worktrees/*`, `/.codex/worktrees/*`, `/.cursor/worktrees/*`).
 - **No `org:` Prefix**: Never prepend an `org:` prefix to the namespace.
-- **Example**: `/Users/alice/projects/myapp/.worktrees/feat-x` becomes `-Users-alice-projects-myapp`. This guarantees that git worktrees share the exact same persistent memory namespace as the base repo.
+- **Worktree Consistency**: Git worktrees automatically resolve to the canonical repository project namespace, guaranteeing all worktrees share the exact same persistent memory namespace as the base repo.
 
 ### Memory Hygiene
 
