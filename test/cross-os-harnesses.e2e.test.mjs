@@ -124,11 +124,11 @@ describe('Cross-OS & 17-Harness End-to-End Suite', () => {
     };
 
     // Pre-create directories and configs for all harnesses on Windows
-    // Codex: .codex/config.toml
+    // Codex: .codex/config.toml pre-seeded with existing sections, comments, and quoted legacy section
     fs.mkdirSync(path.join(winHome, '.codex'), { recursive: true });
     fs.writeFileSync(
       path.join(winHome, '.codex', 'config.toml'),
-      '[model]\r\nprovider = "openai"\r\n',
+      '[mcp_servers."memoreal"]\nurl = "https://old.example.com"\r\n\r\n[[skills.config]]\r\npath = "/custom/skill"\r\n\r\n[model] # comment\r\nprovider = "openai"\r\n',
       'utf8'
     );
 
@@ -166,6 +166,11 @@ describe('Cross-OS & 17-Harness End-to-End Suite', () => {
 
     // Goose: AppData/Roaming/Block/goose/config
     fs.mkdirSync(path.join(appData, 'Block', 'goose', 'config'), { recursive: true });
+    fs.writeFileSync(
+      path.join(appData, 'Block', 'goose', 'config', 'config.yaml'),
+      'extensions: {} # default empty\n',
+      'utf8'
+    );
 
     // Claude Desktop: AppData/Roaming/Claude
     fs.mkdirSync(path.join(appData, 'Claude'), { recursive: true });
@@ -249,15 +254,20 @@ describe('Cross-OS & 17-Harness End-to-End Suite', () => {
       'preserved &tool=codex without cmd.exe parameter splitting'
     );
 
-    // 2. Assert .codex/config.toml preserved [model] AND added [mcp_servers.memoreal] + .bak + skills + AGENTS.md
+    // 2. Assert .codex/config.toml preserved [[skills.config]], [model] # comment, and added [mcp_servers.memoreal] ONCE
     const codexTomlPath = path.join(winHome, '.codex', 'config.toml');
     const codexTomlContent = fs.readFileSync(codexTomlPath, 'utf8');
-    assert.ok(codexTomlContent.includes('[model]'), 'preserved [model] section');
-    assert.ok(codexTomlContent.includes('provider = "openai"'), 'preserved [model] contents');
+    assert.ok(codexTomlContent.includes('[[skills.config]]'), 'preserved [[skills.config]]');
+    assert.ok(codexTomlContent.includes('path = "/custom/skill"'), 'preserved path = "/custom/skill"');
+    assert.ok(codexTomlContent.includes('[model] # comment'), 'preserved [model] # comment');
+    assert.ok(codexTomlContent.includes('provider = "openai"'), 'preserved provider = "openai"');
     assert.ok(
       codexTomlContent.includes('[mcp_servers.memoreal]'),
       'added [mcp_servers.memoreal] section'
     );
+    const tomlSectionMatches = codexTomlContent.match(/\[mcp_servers(?:\.memoreal|\."memoreal")\]/g) || [];
+    assert.equal(tomlSectionMatches.length, 1, '[mcp_servers.memoreal] appears ONCE');
+    assert.ok(!codexTomlContent.includes('https://old.example.com'), 'old url replaced');
     assert.ok(
       codexTomlContent.includes('url = "https://memoreal.kolivri.com/v1/mcp"'),
       'configured mcp url'
@@ -363,6 +373,17 @@ describe('Cross-OS & 17-Harness End-to-End Suite', () => {
       '-y',
       '@kolivri/memoreal-mcp',
     ]);
+
+    // Goose: extensions appears ONCE (no duplicate) and contains name, type, enabled
+    const gooseConfigPath = path.join(appData, 'Block', 'goose', 'config', 'config.yaml');
+    assert.ok(fs.existsSync(gooseConfigPath), 'goose config exists');
+    const gooseYaml = fs.readFileSync(gooseConfigPath, 'utf8');
+    const gooseExtOccurrences = gooseYaml.match(/^extensions:/gm) || [];
+    assert.equal(gooseExtOccurrences.length, 1, 'extensions: appears ONCE (no duplicate extensions:)');
+    assert.ok(gooseYaml.includes('name: memoreal'), 'includes name: memoreal');
+    assert.ok(gooseYaml.includes('type: stdio'), 'includes type: stdio');
+    assert.ok(gooseYaml.includes('enabled: true'), 'includes enabled: true');
+    assert.ok(gooseYaml.includes('cmd: cmd'), 'uses cmd on windows');
 
     // 4. Assert VS Code AppData/Roaming/Code/User/mcp.json wrote BOTH servers.memoreal and mcpServers.memoreal
     const vscodePath = path.join(appData, 'Code', 'User', 'mcp.json');
@@ -483,7 +504,7 @@ describe('Cross-OS & 17-Harness End-to-End Suite', () => {
   });
 
   it('2. Simulated Linux (XDG_CONFIG_HOME + CLAUDE_CONFIG_DIR + lowercase claude.md/agents.md) & WSL End-to-End Flow', async () => {
-    const linuxHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-linux-home-'));
+    const linuxHome = fs.mkdtempSync(path.join(os.tmpdir(), 'Jane Doe Linux-'));
     const xdgConfig = path.join(linuxHome, '.custom-config');
     const claudeDir = path.join(linuxHome, '.custom-claude');
     const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-linux-proj-'));
@@ -510,7 +531,38 @@ describe('Cross-OS & 17-Harness End-to-End Suite', () => {
       'utf8'
     );
 
+    // Pre-seed .claude/settings.json with a legacy [memoria-session-start] hook in a path containing spaces
+    fs.writeFileSync(
+      path.join(claudeDir, 'settings.json'),
+      JSON.stringify(
+        {
+          hooks: {
+            SessionStart: [
+              {
+                matcher: '',
+                hooks: [
+                  {
+                    command:
+                      'node "/tmp/Jane Doe/.memoria/bin/memoria-hook.mjs" SessionStart all [memoria-session-start]',
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
+    // Pre-seed Goose config.yaml with default empty extensions
     fs.mkdirSync(path.join(xdgConfig, 'goose'), { recursive: true });
+    fs.writeFileSync(
+      path.join(xdgConfig, 'goose', 'config.yaml'),
+      'extensions: {} # default empty\n',
+      'utf8'
+    );
     fs.mkdirSync(path.join(xdgConfig, 'amp'), { recursive: true });
     fs.mkdirSync(path.join(xdgConfig, 'zed'), { recursive: true });
 
@@ -627,6 +679,11 @@ describe('Cross-OS & 17-Harness End-to-End Suite', () => {
     const goosePath = path.join(xdgConfig, 'goose', 'config.yaml');
     assert.ok(fs.existsSync(goosePath), 'goose config.yaml exists');
     const gooseYaml = fs.readFileSync(goosePath, 'utf8');
+    const gooseExtMatches = gooseYaml.match(/^extensions:/gm) || [];
+    assert.equal(gooseExtMatches.length, 1, 'extensions: appears ONCE in goose config.yaml');
+    assert.ok(gooseYaml.includes('name: memoreal'), 'goose config includes name: memoreal');
+    assert.ok(gooseYaml.includes('type: stdio'), 'goose config includes type: stdio');
+    assert.ok(gooseYaml.includes('enabled: true'), 'goose config includes enabled: true');
     assert.ok(gooseYaml.includes('cmd: npx'), 'goose uses npx on linux');
     assert.ok(gooseYaml.includes('- -y'), 'goose args include -y');
 
@@ -653,6 +710,37 @@ describe('Cross-OS & 17-Harness End-to-End Suite', () => {
     assert.ok(fs.existsSync(claudeSettingsPath), 'claude settings.json exists in custom dir');
     const claudeSettings = JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf8'));
     assert.ok(claudeSettings.hooks?.SessionStart, 'claude hooks configured');
+
+    const sessionStartGroup = claudeSettings.hooks.SessionStart.find((g) => (g.matcher || '') === '');
+    assert.ok(sessionStartGroup, 'found SessionStart group');
+    assert.equal(sessionStartGroup.hooks.length, 1, 'legacy hook upgraded in-place (not duplicated!)');
+
+    const upgradedCmd = sessionStartGroup.hooks[0].command;
+    assert.ok(
+      upgradedCmd.includes('"[memoreal-session-start]"'),
+      'generated hook command quotes "[memoreal-session-start]"'
+    );
+    assert.ok(
+      upgradedCmd.includes(linuxHome.replace(/\\/g, '/')),
+      'command quotes path containing spaces'
+    );
+
+    // Execute the generated command string directly through zsh -c (if /bin/zsh exists) or sh -c
+    const shellBin = fs.existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/sh';
+    const shellExec = cp.spawnSync(shellBin, ['-c', upgradedCmd], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ...linuxEnv,
+        MEMOREAL_HOME: linuxHome,
+        MEMOREAL_API_URL: 'http://127.0.0.1:9', // fast fail fetch without network wait
+      },
+    });
+    assert.equal(
+      shellExec.status,
+      0,
+      `executing generated hook command directly through ${shellBin} succeeds with exit code 0`
+    );
 
     // 4. Assert bootstrapProjectContext imported lowercase claude.md and .claude/CLAUDE.md cleanly
     const bootstrapRes = await bootstrapProjectContext({
