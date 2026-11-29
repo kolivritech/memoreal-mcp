@@ -8,9 +8,10 @@ import {
   openSync,
   readSync,
   closeSync,
+  realpathSync,
 } from "node:fs"
 import { join, resolve, dirname, basename, isAbsolute } from "node:path"
-import { homedir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { createHash } from "node:crypto"
 
 export const MEMOREAL_CLIENT_VERSION = "1.1.0"
@@ -92,6 +93,7 @@ const SYSTEM_SKILL_PATH_REGEX =
 export function derivePathNamespace(cwd) {
   let p = (cwd || process.cwd()).replace(/\\/g, "/")
   p = p
+    .replace(/\/\.local\/share\/opencode\/worktree\/[^/]+\/[^/]+(?:\/.*)?$/, "")
     .replace(/\/\.worktrees(?:\/.*)?$/, "")
     .replace(/\/\.claude\/worktrees(?:\/.*)?$/, "")
     .replace(/\/\.opencode\/worktrees(?:\/.*)?$/, "")
@@ -148,6 +150,69 @@ const GENERIC_MANIFEST_NAMES = new Set([
   "template",
 ])
 
+const LAYOUT_DIRS = new Set([
+  "src",
+  "lib",
+  "include",
+  "cmd",
+  "internal",
+  "pkg",
+  "app",
+  "crates",
+  "packages",
+])
+
+const CODE_MARKER_FILES = new Set([
+  "Makefile",
+  "GNUmakefile",
+  "Justfile",
+  "Taskfile.yml",
+  "Dockerfile",
+  "docker-compose.yml",
+  "compose.yaml",
+  "CLAUDE.md",
+  "AGENTS.md",
+  ".cursorrules",
+  ".windsurfrules",
+  "compile_commands.json",
+])
+
+const CODE_MARKER_DIRS = new Set([".cursor", ".claude"])
+const VCS_MARKER_DIRS = [".git", ".hg", ".svn", ".jj"]
+
+function getStopDirs() {
+  const dirs = new Set()
+  const rawList = [homedir(), tmpdir(), "/tmp", "/var/tmp", "/private/tmp"]
+  for (const d of rawList) {
+    if (!d) continue
+    try {
+      dirs.add(resolve(d))
+    } catch {}
+    try {
+      dirs.add(realpathSync(d))
+    } catch {}
+  }
+  return dirs
+}
+
+function hasCodeMarkersInDir(dir) {
+  try {
+    const entries = readdirSync(dir, { withFileTypes: true })
+    for (const ent of entries) {
+      if (ent.isDirectory()) {
+        if (VCS_MARKER_DIRS.includes(ent.name)) return true
+        if (CODE_MARKER_DIRS.has(ent.name)) return true
+        if (LAYOUT_DIRS.has(ent.name.toLowerCase())) return true
+      } else if (ent.isFile()) {
+        if (ent.name === ".memoreal-namespace" || ent.name === ".memoria-namespace") return true
+        if (CODE_MARKER_FILES.has(ent.name)) return true
+        if (CODE_FILE_EXT.test(ent.name)) return true
+      }
+    }
+  } catch {}
+  return false
+}
+
 function readSmallText(filePath, maxBytes = 65536) {
   try {
     const st = lstatSync(filePath)
@@ -191,7 +256,9 @@ function resolveCanonicalProjectRoot(startDir) {
   }
 
   const norm = dir.replace(/\\/g, "/")
-  const wtMatch = norm.match(/^(.*?)(\/\.(?:worktrees|claude\/worktrees|opencode\/worktrees|codex\/worktrees|cursor\/worktrees)(?:\/.*)?)$/)
+  const wtMatch =
+    norm.match(/^(.*?)(\/\.local\/share\/opencode\/worktree\/[^/]+\/[^/]+(?:\/.*)?)$/) ||
+    norm.match(/^(.*?)(\/\.(?:worktrees|claude\/worktrees|opencode\/worktrees|codex\/worktrees|cursor\/worktrees)(?:\/.*)?)$/)
   if (wtMatch && wtMatch[1]) {
     try {
       if (statSync(wtMatch[1]).isDirectory()) {
@@ -200,9 +267,12 @@ function resolveCanonicalProjectRoot(startDir) {
     } catch {}
   }
 
+  const stopDirs = getStopDirs()
   let scanDir = dir
   let gitRoot = null
   let monorepoRoot = null
+  let manifestRoot = null
+  let codeRoot = null
 
   const MONOREPO_MARKERS = [
     "pnpm-workspace.yaml",
@@ -220,40 +290,46 @@ function resolveCanonicalProjectRoot(startDir) {
   ]
 
   while (true) {
-    const gitPath = join(scanDir, ".git")
-    try {
-      const st = lstatSync(gitPath)
-      if (st.isDirectory()) {
-        gitRoot = scanDir
-      } else if (st.isFile()) {
-        const text = readSmallText(gitPath, 4096) || ""
-        const m = text.match(/^\s*gitdir:\s*(.+)$/m)
-        if (m) {
-          let gitDir = m[1].trim()
-          if (!isAbsolute(gitDir)) {
-            gitDir = resolve(scanDir, gitDir)
-          }
-          const commonPath = join(gitDir, "commondir")
-          if (existsSync(commonPath)) {
-            let commonDir = (readSmallText(commonPath, 1024) || "").trim()
-            if (commonDir) {
-              if (!isAbsolute(commonDir)) {
-                commonDir = resolve(gitDir, commonDir)
-              }
-              gitRoot = dirname(commonDir)
+    if (stopDirs.has(scanDir)) break
+
+    // Check VCS markers
+    for (const vcs of VCS_MARKER_DIRS) {
+      const vcsPath = join(scanDir, vcs)
+      try {
+        const st = lstatSync(vcsPath)
+        if (st.isDirectory()) {
+          gitRoot = scanDir
+        } else if (vcs === ".git" && st.isFile()) {
+          const text = readSmallText(vcsPath, 4096) || ""
+          const m = text.match(/^\s*gitdir:\s*(.+)$/m)
+          if (m) {
+            let gitDir = m[1].trim()
+            if (!isAbsolute(gitDir)) {
+              gitDir = resolve(scanDir, gitDir)
             }
-          } else {
-            if (basename(gitDir) === ".git") {
-              gitRoot = dirname(gitDir)
-            } else if (gitDir.includes("/worktrees/") || gitDir.includes("\\worktrees\\")) {
-              const mainGit = gitDir.replace(/[/\\]worktrees[/\\][^/\\]+$/, "")
-              gitRoot = dirname(mainGit)
+            const commonPath = join(gitDir, "commondir")
+            if (existsSync(commonPath)) {
+              let commonDir = (readSmallText(commonPath, 1024) || "").trim()
+              if (commonDir) {
+                if (!isAbsolute(commonDir)) {
+                  commonDir = resolve(gitDir, commonDir)
+                }
+                gitRoot = dirname(commonDir)
+              }
+            } else {
+              if (basename(gitDir) === ".git") {
+                gitRoot = dirname(gitDir)
+              } else if (gitDir.includes("/worktrees/") || gitDir.includes("\\worktrees\\")) {
+                const mainGit = gitDir.replace(/[/\\]worktrees[/\\][^/\\]+$/, "")
+                gitRoot = dirname(mainGit)
+              }
             }
           }
         }
-      }
-    } catch {}
+      } catch {}
+    }
 
+    // Check monorepo workspace markers
     for (const marker of MONOREPO_MARKERS) {
       if (existsSync(join(scanDir, marker))) {
         monorepoRoot = scanDir
@@ -278,14 +354,29 @@ function resolveCanonicalProjectRoot(startDir) {
       }
     } catch {}
 
+    // Check manifestRoot
+    if (
+      existsSync(join(scanDir, ".memoreal-namespace")) ||
+      existsSync(join(scanDir, ".memoria-namespace")) ||
+      extractManifestProjectName(scanDir)
+    ) {
+      manifestRoot = scanDir
+    }
+
+    // Check codeRoot
+    if (hasCodeMarkersInDir(scanDir)) {
+      codeRoot = scanDir
+    }
+
     const parent = dirname(scanDir)
     if (!parent || parent === scanDir) break
+    if (stopDirs.has(parent)) break
     scanDir = parent
   }
 
-  if (gitRoot) return gitRoot
-  if (monorepoRoot) return monorepoRoot
-  return dir
+  const root = monorepoRoot || gitRoot || manifestRoot || codeRoot || dir
+  const hasCode = Boolean(monorepoRoot || gitRoot || manifestRoot || codeRoot || hasCodeMarkersInDir(dir))
+  return { canonicalRoot: root, hasCode }
 }
 
 function extractGitRemoteSlug(rootDir) {
@@ -352,11 +443,13 @@ function extractGitRemoteSlug(rootDir) {
 function extractManifestProjectName(dir) {
   if (!dir) return null
 
-  // 1. .memoreal-namespace
-  const memNs = readSmallText(join(dir, ".memoreal-namespace"), 1024)
-  if (memNs && memNs.trim()) {
-    const sanitized = sanitizeLogicalNamespace(memNs.trim())
-    if (sanitized) return sanitized
+  // 1. .memoreal-namespace or .memoria-namespace
+  for (const fn of [".memoreal-namespace", ".memoria-namespace"]) {
+    const memNs = readSmallText(join(dir, fn), 1024)
+    if (memNs && memNs.trim()) {
+      const sanitized = sanitizeLogicalNamespace(memNs.trim())
+      if (sanitized) return sanitized
+    }
   }
 
   // 2. package.json
@@ -725,9 +818,25 @@ export function resolveOpenCodeNamespaceInfo(cwd) {
     }
   }
 
-  const canonicalRoot = resolveCanonicalProjectRoot(resolvedTarget) || resolvedTarget
+  const { canonicalRoot, hasCode } = resolveCanonicalProjectRoot(resolvedTarget)
   const legacyNamespace = derivePathNamespace(canonicalRoot)
 
+  // 1. Check .memoreal-namespace then .memoria-namespace in canonicalRoot
+  for (const fn of [".memoreal-namespace", ".memoria-namespace"]) {
+    const memNs = readSmallText(join(canonicalRoot, fn), 1024)
+    if (memNs && memNs.trim()) {
+      const s = sanitizeLogicalNamespace(memNs.trim())
+      if (s) {
+        return {
+          namespace: s,
+          legacyNamespace,
+          isCodeProject: true,
+        }
+      }
+    }
+  }
+
+  // 2. Extract manifest project name
   let projectName = extractManifestProjectName(canonicalRoot)
   if (!projectName && canonicalRoot !== resolvedTarget) {
     projectName = extractManifestProjectName(resolvedTarget)
@@ -741,8 +850,15 @@ export function resolveOpenCodeNamespaceInfo(cwd) {
     }
   }
 
-  const hasGit = hasGitMarker(resolvedTarget)
-  if (hasGit) {
+  // 3. When hasCode is true (even WITHOUT .git and WITHOUT a manifest!)
+  const isCode = Boolean(
+    hasCode ||
+    hasGitMarker(resolvedTarget) ||
+    hasCodeMarkersInDir(canonicalRoot) ||
+    hasCodeMarkersInDir(resolvedTarget)
+  )
+
+  if (isCode) {
     const gitRemoteSlug = extractGitRemoteSlug(canonicalRoot)
     if (gitRemoteSlug) {
       return {
@@ -751,14 +867,27 @@ export function resolveOpenCodeNamespaceInfo(cwd) {
         isCodeProject: true,
       }
     }
-    const folderSlug = sanitizeLogicalNamespace(basename(canonicalRoot))
-    if (folderSlug && !GENERIC_MANIFEST_NAMES.has(folderSlug)) {
+
+    let folderSlug = sanitizeLogicalNamespace(basename(canonicalRoot))
+    if (folderSlug) {
+      if (GENERIC_MANIFEST_NAMES.has(folderSlug)) {
+        const parent = dirname(canonicalRoot)
+        const stopDirs = getStopDirs()
+        const GENERIC_CONTAINERS = new Set(["projects", "packages", "repos", "workspace", "workspaces", "apps", "services"])
+        if (parent && parent !== canonicalRoot && !stopDirs.has(parent)) {
+          const parentSlug = sanitizeLogicalNamespace(basename(parent))
+          if (parentSlug && !GENERIC_CONTAINERS.has(parentSlug) && !GENERIC_MANIFEST_NAMES.has(parentSlug)) {
+            folderSlug = sanitizeLogicalNamespace(`${parentSlug}-${folderSlug}`)
+          }
+        }
+      }
       return {
         namespace: folderSlug,
         legacyNamespace,
         isCodeProject: true,
       }
     }
+
     return {
       namespace: legacyNamespace,
       legacyNamespace,

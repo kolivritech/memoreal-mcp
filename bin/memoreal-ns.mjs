@@ -2,6 +2,7 @@
 import { fileURLToPath } from "node:url"
 import path from "node:path"
 import fs from "node:fs"
+import os from "node:os"
 import crypto from "node:crypto"
 
 export function deriveNamespaceCrossOs(rawPath = process.cwd()) {
@@ -13,6 +14,7 @@ export function deriveNamespaceCrossOs(rawPath = process.cwd()) {
     .replace(/\/\.opencode\/worktrees(?:\/.*)?$/, "")
     .replace(/\/\.codex\/worktrees(?:\/.*)?$/, "")
     .replace(/\/\.cursor\/worktrees(?:\/.*)?$/, "")
+    .replace(/\/\.local\/share\/opencode\/worktree\/[^/]+\/[^/]+(?:\/.*)?$/, "")
   if (p.length > 1 && !/^[a-zA-Z]:\/$/.test(p)) {
     p = p.replace(/\/+$/, "")
   }
@@ -569,6 +571,59 @@ function hasMonorepoWorkspaceMarker(dir) {
   return false
 }
 
+const ROOT_PROJECT_MARKERS = [
+  "Makefile",
+  "GNUmakefile",
+  "BSDmakefile",
+  "Justfile",
+  "Taskfile.yml",
+  "Taskfile.yaml",
+  "Dockerfile",
+  "docker-compose.yml",
+  "docker-compose.yaml",
+  "compose.yml",
+  "compose.yaml",
+  "Vagrantfile",
+  "Procfile",
+  "CLAUDE.md",
+  "AGENTS.md",
+  ".cursorrules",
+  ".windsurfrules",
+  ".editorconfig",
+  ".clang-format",
+  "compile_commands.json",
+  ".cursor",
+  ".claude",
+]
+
+const STANDARD_PROJECT_SUBDIRS = [
+  "src",
+  "lib",
+  "include",
+  "cmd",
+  "internal",
+  "pkg",
+  "app",
+  "crates",
+  "packages",
+]
+
+const CODE_FILE_EXTENSIONS = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|rs|py|go|java|kt|kts|c|h|cc|cpp|hpp|cxx|cs|rb|php|swift|scala|dart|ex|exs|lua|sh|bash|zsh|sql|zig|nim|hs|ml|clj|r|jl|gleam|v|d|elm|proto|graphql)$/i
+
+function getStopDirs() {
+  const dirs = [os.homedir(), os.tmpdir(), "/tmp", "/var/tmp", "/private/tmp"]
+  const res = new Set()
+  for (const d of dirs) {
+    if (!d) continue
+    const p = path.resolve(d)
+    res.add(p)
+    try {
+      res.add(fs.realpathSync(p))
+    } catch {}
+  }
+  return res
+}
+
 export function resolveCanonicalProjectRoot(startDir = process.cwd()) {
   if (!startDir) startDir = process.cwd()
   let p = String(startDir).replace(/\\/g, "/")
@@ -578,6 +633,7 @@ export function resolveCanonicalProjectRoot(startDir = process.cwd()) {
     .replace(/\/\.opencode\/worktrees(?:\/.*)?$/, "")
     .replace(/\/\.codex\/worktrees(?:\/.*)?$/, "")
     .replace(/\/\.cursor\/worktrees(?:\/.*)?$/, "")
+    .replace(/\/\.local\/share\/opencode\/worktree\/[^/]+\/[^/]+(?:\/.*)?$/, "")
 
   if (!fs.existsSync(p)) {
     return {
@@ -589,13 +645,20 @@ export function resolveCanonicalProjectRoot(startDir = process.cwd()) {
   }
 
   const resolvedStart = path.resolve(p)
+  const stopDirs = getStopDirs()
+
   let curr = resolvedStart
   let gitDir = null
   let commonGitDir = null
   let gitRoot = null
   let outermostMonorepoRoot = null
+  let manifestAncestorRoot = null
+  let outermostCodeRoot = null
 
   while (true) {
+    if (stopDirs.has(curr)) break
+
+    // 1. Check VCS roots (.git, .hg, .svn, .jj)
     const gitPath = path.join(curr, ".git")
     if (!gitRoot && fs.existsSync(gitPath)) {
       try {
@@ -631,10 +694,59 @@ export function resolveCanonicalProjectRoot(startDir = process.cwd()) {
           }
         }
       } catch {}
+    } else if (!gitRoot) {
+      for (const vcs of [".hg", ".svn", ".jj"]) {
+        if (fs.existsSync(path.join(curr, vcs))) {
+          gitRoot = curr
+          break
+        }
+      }
     }
 
+    // 2. Check monorepo workspace markers
     if (hasMonorepoWorkspaceMarker(curr)) {
       outermostMonorepoRoot = curr
+    }
+
+    // 3. Check manifest or .memoreal/.memoria-namespace file
+    const hasManifest =
+      Boolean(extractManifestProjectName(curr)) ||
+      fs.existsSync(path.join(curr, ".memoreal-namespace")) ||
+      fs.existsSync(path.join(curr, ".memoria-namespace"))
+    if (hasManifest) {
+      manifestAncestorRoot = curr
+    }
+
+    // 4. Check root project markers or standard project layout subdirectories
+    let hasRootMarker = false
+    for (const m of ROOT_PROJECT_MARKERS) {
+      if (fs.existsSync(path.join(curr, m))) {
+        hasRootMarker = true
+        break
+      }
+    }
+
+    let hasStandardSubdir = false
+    for (const s of STANDARD_PROJECT_SUBDIRS) {
+      const sub = path.join(curr, s)
+      if (fs.existsSync(sub)) {
+        try {
+          if (fs.lstatSync(sub).isDirectory()) {
+            hasStandardSubdir = true
+            break
+          }
+        } catch {}
+      }
+    }
+
+    let hasCodeFiles = false
+    try {
+      const entries = fs.readdirSync(curr)
+      hasCodeFiles = entries.some((e) => CODE_FILE_EXTENSIONS.test(e))
+    } catch {}
+
+    if (hasRootMarker || hasStandardSubdir || (curr === resolvedStart && hasCodeFiles)) {
+      outermostCodeRoot = curr
     }
 
     const parent = path.dirname(curr)
@@ -642,16 +754,14 @@ export function resolveCanonicalProjectRoot(startDir = process.cwd()) {
     curr = parent
   }
 
-  const canonicalRoot = outermostMonorepoRoot || gitRoot || resolvedStart
-  const manifestFound = Boolean(extractManifestProjectName(canonicalRoot) || extractManifestProjectName(resolvedStart))
+  const canonicalRoot = outermostMonorepoRoot || gitRoot || manifestAncestorRoot || outermostCodeRoot || resolvedStart
+  let hasCodeMarkers = Boolean(outermostMonorepoRoot || gitRoot || manifestAncestorRoot || outermostCodeRoot)
 
-  let hasCodeMarkers = Boolean(gitRoot || outermostMonorepoRoot || manifestFound)
-  if (!hasCodeMarkers) {
+  if (!hasCodeMarkers && fs.existsSync(canonicalRoot)) {
     try {
       const entries = fs.readdirSync(canonicalRoot)
-      hasCodeMarkers = entries.some((e) =>
-        ["src", "lib", "test", "tests", "bin", "pkg"].includes(e) ||
-        /\.(js|mjs|cjs|ts|tsx|rs|py|go|java|kt|c|cpp|cs|rb|php|swift)$/i.test(e)
+      hasCodeMarkers = entries.some(
+        (e) => CODE_FILE_EXTENSIONS.test(e) || ["src", "lib"].includes(e)
       )
     } catch {}
   }
@@ -669,6 +779,7 @@ export function resolveProjectNamespaceInfo(rawPath = process.cwd(), explicitNam
   const canonicalRoot = rootInfo.canonicalRoot
   const isCodeProject = rootInfo.isCodeProject
   const legacyNamespace = isCodeProject ? deriveNamespaceCrossOs(canonicalRoot) : null
+  const stopDirs = getStopDirs()
 
   // 1. Explicit namespace
   if (explicitNamespace && typeof explicitNamespace === "string" && explicitNamespace.trim()) {
@@ -683,19 +794,21 @@ export function resolveProjectNamespaceInfo(rawPath = process.cwd(), explicitNam
     }
   }
 
-  // 2. .memoreal-namespace file
+  // 2. .memoreal-namespace or .memoria-namespace file
   if (fs.existsSync(canonicalRoot)) {
-    const dotFile = path.join(canonicalRoot, ".memoreal-namespace")
-    const dotContent = readSmallText(dotFile).trim()
-    if (dotContent) {
-      const ns = sanitizeLogicalNamespace(dotContent)
-      return {
-        namespace: ns,
-        legacyNamespace: isCodeProject ? legacyNamespace : null,
-        isCodeProject,
-        canonicalRoot,
-        source: "file",
-        clientVersion: MEMOREAL_CLIENT_VERSION,
+    for (const dotName of [".memoreal-namespace", ".memoria-namespace"]) {
+      const dotFile = path.join(canonicalRoot, dotName)
+      const dotContent = readSmallText(dotFile).trim()
+      if (dotContent) {
+        const ns = sanitizeLogicalNamespace(dotContent)
+        return {
+          namespace: ns,
+          legacyNamespace: isCodeProject ? legacyNamespace : null,
+          isCodeProject,
+          canonicalRoot,
+          source: "file",
+          clientVersion: MEMOREAL_CLIENT_VERSION,
+        }
       }
     }
   }
@@ -749,12 +862,38 @@ export function resolveProjectNamespaceInfo(rawPath = process.cwd(), explicitNam
     }
   }
 
-  // 6. Non-generic directory basename when code markers exist
+  // 6. Directory basename when code markers exist
   if (isCodeProject && fs.existsSync(canonicalRoot)) {
     const baseSlug = sanitizeLogicalNamespace(path.basename(canonicalRoot))
-    if (baseSlug && !GENERIC_MANIFEST_NAMES.has(baseSlug)) {
+    let finalSlug = baseSlug
+
+    if (GENERIC_MANIFEST_NAMES.has(baseSlug)) {
+      const parentDir = path.dirname(canonicalRoot)
+      if (!stopDirs.has(parentDir)) {
+        const parentSlug = sanitizeLogicalNamespace(path.basename(parentDir))
+        const parentIgnore = new Set([
+          "users",
+          "home",
+          "projects",
+          "repos",
+          "code",
+          "work",
+          "workspace",
+          "src",
+          "tmp",
+          "var",
+          "opt",
+          ...GENERIC_MANIFEST_NAMES,
+        ])
+        if (parentSlug && !parentIgnore.has(parentSlug)) {
+          finalSlug = `${parentSlug}-${baseSlug}`
+        }
+      }
+    }
+
+    if (finalSlug) {
       return {
-        namespace: baseSlug,
+        namespace: finalSlug,
         legacyNamespace,
         isCodeProject: true,
         canonicalRoot,

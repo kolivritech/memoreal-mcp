@@ -641,4 +641,76 @@ let package = Package(
     assert.equal(capturedBody?.namespace, "hook-test-app")
     assert.equal(capturedBody?.legacy_namespace, expectedLegacy)
   })
+
+  it("resolves manifest-less and git-less C/Makefile project from deep subdirectories", () => {
+    const realTmp = fs.realpathSync(tmpBaseDir)
+    const projectDir = path.join(realTmp, "acme-firmware")
+    const deepSubdir = path.join(projectDir, "src", "drivers", "spi")
+    fs.mkdirSync(deepSubdir, { recursive: true })
+    fs.writeFileSync(path.join(projectDir, "Makefile"), "all:\n\tgcc -o fw main.c\n", "utf8")
+    fs.writeFileSync(path.join(deepSubdir, "spi.c"), "void spi_init() {}\n", "utf8")
+
+    const rootInfo = resolveCanonicalProjectRoot(deepSubdir)
+    assert.equal(rootInfo.canonicalRoot, projectDir)
+    assert.equal(rootInfo.isCodeProject, true)
+
+    const info = resolveProjectNamespaceInfo(deepSubdir)
+    assert.equal(info.canonicalRoot, projectDir)
+    assert.equal(info.namespace, "acme-firmware")
+    assert.equal(info.isCodeProject, true)
+    assert.equal(info.legacyNamespace, deriveNamespaceCrossOs(projectDir))
+    assert.equal(info.source, "repo-dir")
+  })
+
+  it("resolves manifest-less git repo without remote from deep subdirectories", () => {
+    const realTmp = fs.realpathSync(tmpBaseDir)
+    const repoDir = path.join(realTmp, "neural-codec")
+    const gitDir = path.join(repoDir, ".git")
+    const deepSubdir = path.join(repoDir, "internal", "dsp")
+    fs.mkdirSync(gitDir, { recursive: true })
+    fs.mkdirSync(deepSubdir, { recursive: true })
+    fs.writeFileSync(path.join(deepSubdir, "dsp.go"), "package dsp\n", "utf8")
+
+    const info = resolveProjectNamespaceInfo(deepSubdir)
+    assert.equal(info.canonicalRoot, repoDir)
+    assert.equal(info.namespace, "neural-codec")
+    assert.equal(info.isCodeProject, true)
+    assert.equal(info.source, "repo-dir")
+    assert.equal(info.legacyNamespace, deriveNamespaceCrossOs(repoDir))
+  })
+
+  it("resolves manifest-less directory with source scripts vs non-code folder", () => {
+    const realTmp = fs.realpathSync(tmpBaseDir)
+    const scriptDir = path.join(realTmp, "etl-scripts")
+    fs.mkdirSync(scriptDir, { recursive: true })
+    fs.writeFileSync(path.join(scriptDir, "sync.py"), "print('sync')\n", "utf8")
+
+    const scriptInfo = resolveProjectNamespaceInfo(scriptDir)
+    assert.equal(scriptInfo.namespace, "etl-scripts")
+    assert.equal(scriptInfo.isCodeProject, true)
+    assert.equal(scriptInfo.source, "repo-dir")
+
+    const docDir = path.join(realTmp, "pure-notes-only")
+    fs.mkdirSync(docDir, { recursive: true })
+    fs.writeFileSync(path.join(docDir, "notes.txt"), "some notes\n", "utf8")
+
+    const docInfo = resolveProjectNamespaceInfo(docDir)
+    assert.equal(docInfo.isCodeProject, false)
+    assert.equal(docInfo.legacyNamespace, null)
+    assert.equal(docInfo.source, "path")
+  })
+
+  it("supports .memoria-namespace and strips opencode share worktree paths", () => {
+    const realTmp = fs.realpathSync(tmpBaseDir)
+    const dir = path.join(realTmp, "memoria-override-project")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, ".memoria-namespace"), "custom-memoria-slug\n", "utf8")
+
+    const info = resolveProjectNamespaceInfo(dir)
+    assert.equal(info.namespace, "custom-memoria-slug")
+    assert.equal(info.source, "file")
+
+    const opencodeWtPath = "/Users/alice/.local/share/opencode/worktree/my-app/wt-1234/src"
+    assert.equal(deriveNamespaceCrossOs(opencodeWtPath), "-Users-alice")
+  })
 })

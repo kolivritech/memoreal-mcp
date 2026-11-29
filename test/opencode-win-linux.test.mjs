@@ -1,13 +1,14 @@
 import test, { describe, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { join, basename } from "node:path"
 import { tmpdir } from "node:os"
 import http from "node:http"
 
 import {
   deriveNamespace,
   derivePathNamespace,
+  sanitizeLogicalNamespace,
   resolveOpenCodeNamespaceInfo,
   resolveCloudConfig,
   fetchSessionStartContext,
@@ -497,6 +498,14 @@ describe("WS-1: Windows Backslash & Linux XDG_CONFIG_HOME Support in OpenCode Ho
       assert.equal(scratchInfo.legacyNamespace, null)
       assert.equal(scratchInfo.namespace, derivePathNamespace(scratchDir))
 
+      // Scratch folder with only notes.txt stays non-code
+      const notesDir = makeTempDir("scratch-notes-")
+      writeFileSync(join(notesDir, "notes.txt"), "Meeting notes from today\n", "utf8")
+      const notesInfo = resolveOpenCodeNamespaceInfo(notesDir)
+      assert.equal(notesInfo.isCodeProject, false)
+      assert.equal(notesInfo.legacyNamespace, null)
+      assert.equal(notesInfo.namespace, derivePathNamespace(notesDir))
+
       // Synthetic non-existent path
       const syntheticPath = "C:\\Users\\bob\\scratch\\.worktrees\\w1"
       const synthInfo = resolveOpenCodeNamespaceInfo(syntheticPath)
@@ -504,6 +513,42 @@ describe("WS-1: Windows Backslash & Linux XDG_CONFIG_HOME Support in OpenCode Ho
       assert.equal(synthInfo.legacyNamespace, null)
       assert.equal(synthInfo.namespace, "C-Users-bob-scratch")
       assert.equal(deriveNamespace(syntheticPath), "C-Users-bob-scratch")
+    })
+
+    test("resolveOpenCodeNamespaceInfo handles manifest-less git and git-less C/Python code projects", () => {
+      // 1. Manifest-less git repo
+      const gitRepoDir = makeTempDir("acme-firmware-git-")
+      mkdirSync(join(gitRepoDir, ".git"), { recursive: true })
+      writeFileSync(join(gitRepoDir, "main.c"), "int main() { return 0; }\n", "utf8")
+      const gitInfo = resolveOpenCodeNamespaceInfo(gitRepoDir)
+      assert.equal(gitInfo.isCodeProject, true)
+      assert.equal(gitInfo.namespace, sanitizeLogicalNamespace(basename(gitRepoDir)))
+      assert.equal(gitInfo.legacyNamespace, derivePathNamespace(gitRepoDir))
+
+      // 2. Git-less C project from deep subfolder (src/drivers)
+      const baseDir = makeTempDir("acme-firmware-")
+      const subDir = join(baseDir, "src", "drivers")
+      mkdirSync(subDir, { recursive: true })
+      writeFileSync(join(baseDir, "Makefile"), "all:\n\tgcc -o fw src/main.c\n", "utf8")
+      writeFileSync(join(baseDir, "src", "main.c"), "int main() {}\n", "utf8")
+      writeFileSync(join(subDir, "sensor.c"), "void init_sensor() {}\n", "utf8")
+
+      const deepInfo = resolveOpenCodeNamespaceInfo(subDir)
+      assert.equal(deepInfo.isCodeProject, true)
+      assert.equal(deepInfo.namespace, sanitizeLogicalNamespace(basename(baseDir)))
+      assert.equal(deepInfo.legacyNamespace, derivePathNamespace(baseDir))
+
+      // 3. Git-less Python project
+      const pyBaseDir = makeTempDir("voice-telecom-")
+      const pySubDir = join(pyBaseDir, "app", "handlers")
+      mkdirSync(pySubDir, { recursive: true })
+      writeFileSync(join(pyBaseDir, "CLAUDE.md"), "# Voice Telecom System\n", "utf8")
+      writeFileSync(join(pySubDir, "call.py"), "def handle_call(): pass\n", "utf8")
+
+      const pyDeepInfo = resolveOpenCodeNamespaceInfo(pySubDir)
+      assert.equal(pyDeepInfo.isCodeProject, true)
+      assert.equal(pyDeepInfo.namespace, sanitizeLogicalNamespace(basename(pyBaseDir)))
+      assert.equal(pyDeepInfo.legacyNamespace, derivePathNamespace(pyBaseDir))
     })
 
     test("fetchSessionStartContext sends X-Memoreal-Legacy-Namespace, X-Memoreal-Client-Version: 1.1.0, and User-Agent", async () => {
