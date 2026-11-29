@@ -54,7 +54,93 @@ export function sanitizeApiKey(raw) {
 }
 
 export function resolveHomeDir(options = {}) {
-  return options.homeDir || options.env?.MEMOREAL_HOME || process.env.MEMOREAL_HOME || os.homedir();
+  const env = options.env || process.env;
+  return (
+    options.homeDir ||
+    env.MEMOREAL_HOME ||
+    env.HOME ||
+    env.USERPROFILE ||
+    (env.HOMEDRIVE && env.HOMEPATH ? path.join(env.HOMEDRIVE, env.HOMEPATH) : '') ||
+    os.homedir()
+  );
+}
+
+export function resolveOsPaths({ homeDir, env = process.env, platform = process.platform } = {}) {
+  const home = resolveHomeDir({ homeDir, env });
+  const xdgConfig = env.XDG_CONFIG_HOME || path.join(home, '.config');
+  const appData = env.APPDATA || path.join(home, 'AppData', 'Roaming');
+  const localAppData = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const codexDir = env.CODEX_HOME || path.join(home, '.codex');
+  const vscodeUserDir =
+    platform === 'win32'
+      ? path.join(appData, 'Code', 'User')
+      : platform === 'darwin'
+      ? path.join(home, 'Library', 'Application Support', 'Code', 'User')
+      : path.join(xdgConfig, 'Code', 'User');
+  const vscodeGlobalStorage = path.join(vscodeUserDir, 'globalStorage');
+  const traeUserDir =
+    platform === 'win32'
+      ? path.join(appData, 'Trae', 'User')
+      : platform === 'darwin'
+      ? path.join(home, 'Library', 'Application Support', 'Trae', 'User')
+      : path.join(xdgConfig, 'Trae', 'User');
+
+  const claudeDesktopCandidates =
+    platform === 'win32'
+      ? [
+          path.join(appData, 'Claude', 'claude_desktop_config.json'),
+          path.join(localAppData, 'Claude', 'claude_desktop_config.json'),
+        ]
+      : platform === 'darwin'
+      ? [
+          path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json'),
+          path.join(xdgConfig, 'Claude', 'claude_desktop_config.json'),
+          path.join(home, '.config', 'Claude', 'claude_desktop_config.json'),
+        ]
+      : [
+          path.join(xdgConfig, 'Claude', 'claude_desktop_config.json'),
+          path.join(home, '.config', 'Claude', 'claude_desktop_config.json'),
+        ];
+  const claudeDesktopPaths = [...new Set(claudeDesktopCandidates)];
+
+  return {
+    home,
+    platform,
+    xdgConfig,
+    appData,
+    localAppData,
+    vscodeUserDir,
+    vscodeGlobalStorage,
+    traeUserDir,
+    claudeDesktopPaths,
+    codexDir,
+  };
+}
+
+export const HARNESS_REGISTRY = [
+  { id: 'opencode', name: 'OpenCode', configType: 'native' },
+  { id: 'cursor', name: 'Cursor', configType: 'mcp.json' },
+  { id: 'claude-code', name: 'Claude Code', configType: 'claude.json' },
+  { id: 'claude-desktop', name: 'Claude Desktop', configType: 'claude_desktop_config.json' },
+  { id: 'codex', name: 'OpenAI Codex', configType: 'config.toml' },
+  { id: 'vscode', name: 'VS Code / GitHub Copilot', configType: 'mcp.json' },
+  { id: 'windsurf', name: 'Windsurf', configType: 'mcp_config.json' },
+  { id: 'zed', name: 'Zed', configType: 'settings.json' },
+  { id: 'gemini', name: 'Gemini CLI', configType: 'settings.json' },
+  { id: 'cline', name: 'Cline', configType: 'cline_mcp_settings.json' },
+  { id: 'roo-code', name: 'Roo Code', configType: 'mcp_settings.json' },
+  { id: 'kilo-code', name: 'Kilo Code', configType: 'mcp_settings.json' },
+  { id: 'continue', name: 'Continue', configType: 'memoreal.json' },
+  { id: 'goose', name: 'Goose', configType: 'config.yaml' },
+  { id: 'amp', name: 'Amp', configType: 'settings.json' },
+  { id: 'kiro', name: 'AWS Kiro', configType: 'mcp.json' },
+  { id: 'amazon-q', name: 'Amazon Q', configType: 'mcp.json' },
+  { id: 'trae', name: 'Trae', configType: 'mcp.json' },
+  { id: 'aider', name: 'Aider', configType: 'conventions' },
+];
+
+for (const entry of HARNESS_REGISTRY) {
+  HARNESS_REGISTRY[entry.id] = entry;
 }
 
 export function normalizeApiUrl(raw) {
@@ -224,7 +310,7 @@ export function resolveEffectiveApiUrl(overrideUrl, options = {}) {
     }
   }
 
-  return 'https://memoria.kolivri.com';
+  return 'https://memoreal.kolivri.com';
 }
 
 export function saveMemorealConfig({ apiKey, apiUrl, homeDir, env, configDir } = {}) {
@@ -307,10 +393,22 @@ export function saveMemorealConfig({ apiKey, apiUrl, homeDir, env, configDir } =
   };
 }
 
-export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredTool } = {}) {
+export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredTool, platform } = {}) {
   const cleanKey = sanitizeApiKey(apiKey);
-  const resolvedHome = resolveHomeDir({ homeDir, env });
-  const cleanUrl = resolveEffectiveApiUrl(apiUrl, { homeDir, env });
+  const osPaths = resolveOsPaths({ homeDir, env, platform });
+  const {
+    home: resolvedHome,
+    xdgConfig,
+    appData,
+    localAppData,
+    vscodeUserDir,
+    vscodeGlobalStorage,
+    traeUserDir,
+    claudeDesktopPaths,
+    codexDir,
+  } = osPaths;
+  const isWin = (platform || process.platform) === 'win32';
+  const cleanUrl = resolveEffectiveApiUrl(apiUrl, { homeDir: resolvedHome, env });
   const mcpUrl = cleanUrl.endsWith('/v1/mcp') ? cleanUrl : `${cleanUrl}/v1/mcp`;
 
   const updated = [];
@@ -348,55 +446,7 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     }
   }
 
-  // 1. OpenCode: <resolvedHome>/.config/opencode/opencode.json
-  const opencodePath = path.join(resolvedHome, '.config', 'opencode', 'opencode.json');
-  const opencodeDir = path.dirname(opencodePath);
-  const shouldTouchOpencode =
-    fs.existsSync(opencodePath) ||
-    fs.existsSync(opencodeDir) ||
-    normalizedPreferred === 'opencode';
-
-  if (shouldTouchOpencode) {
-    const { parsed, isCreate, malformed } = readIdeJson(opencodePath);
-    if (malformed) {
-      updated.push({ file: opencodePath, status: 'skipped_malformed_json' });
-    } else {
-      const config = parsed || {
-        '$schema': 'https://opencode.ai/config.json',
-        mcp: {},
-      };
-      config.mcp = config.mcp || {};
-      if (config.mcp.memoreal && config.mcp.memoreal.type === 'local') {
-        config.mcp.memoreal.environment = config.mcp.memoreal.environment || {};
-        if (cleanKey) {
-          config.mcp.memoreal.environment.MEMOREAL_API_KEY = cleanKey;
-          config.mcp.memoreal.environment.MEMORIA_API_KEY = cleanKey;
-        }
-      } else {
-        const memorealEntry = {
-          type: 'remote',
-          url: mcpUrl,
-          enabled: true,
-        };
-        if (cleanKey) {
-          memorealEntry.headers = { Authorization: `Bearer ${cleanKey}` };
-        }
-        config.mcp.memoreal = {
-          ...(config.mcp.memoreal || {}),
-          ...memorealEntry,
-        };
-      }
-      if (config.mcpServers?.memoreal) {
-        delete config.mcpServers.memoreal;
-        if (Object.keys(config.mcpServers).length === 0) {
-          delete config.mcpServers;
-        }
-      }
-      writeIdeJson(opencodePath, config, isCreate);
-    }
-  }
-
-  // Helper for IDEs using .mcpServers.memoreal
+  // Helper for IDEs using .mcpServers.memoreal HTTP/stdio
   function handleMcpServersIde(filePath, shouldTouch) {
     if (!shouldTouch) return;
     const { parsed, isCreate, malformed } = readIdeJson(filePath);
@@ -430,7 +480,328 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     writeIdeJson(filePath, config, isCreate);
   }
 
-  // 2. Cursor: <resolvedHome>/.cursor/mcp.json
+  // Helper for IDEs using stdio entry
+  function writeStdioMcpJson(filePath, shouldTouch) {
+    if (!shouldTouch) return;
+    const { parsed, isCreate, malformed } = readIdeJson(filePath);
+    if (malformed) {
+      updated.push({ file: filePath, status: 'skipped_malformed_json' });
+      return;
+    }
+    const config = parsed || { mcpServers: {} };
+    config.mcpServers = config.mcpServers || {};
+    config.mcpServers.memoreal = {
+      command: isWin ? 'cmd' : 'npx',
+      args: isWin ? ['/c', 'npx', '-y', '@kolivri/memoreal-mcp'] : ['-y', '@kolivri/memoreal-mcp'],
+      env: {
+        ...(cleanKey ? { MEMOREAL_API_KEY: cleanKey } : {}),
+        MEMOREAL_API_URL: cleanUrl,
+      },
+    };
+    writeIdeJson(filePath, config, isCreate);
+  }
+
+  // Helper for VS Code mcp.json (both servers.memoreal and mcpServers.memoreal)
+  function handleVscodeMcp(filePath, shouldTouch) {
+    if (!shouldTouch) return;
+    const { parsed, isCreate, malformed } = readIdeJson(filePath);
+    if (malformed) {
+      updated.push({ file: filePath, status: 'skipped_malformed_json' });
+      return;
+    }
+    const config = parsed || {};
+    config.servers = config.servers || {};
+    config.mcpServers = config.mcpServers || {};
+
+    const serverEntry = {
+      type: 'http',
+      url: mcpUrl,
+      ...(cleanKey ? { headers: { Authorization: `Bearer ${cleanKey}` } } : {}),
+    };
+
+    config.servers.memoreal = {
+      ...(config.servers.memoreal || {}),
+      ...serverEntry,
+    };
+
+    const existingMcp = config.mcpServers.memoreal;
+    if (existingMcp && (existingMcp.command || existingMcp.type === 'stdio' || (!existingMcp.type && existingMcp.command))) {
+      config.mcpServers.memoreal.env = config.mcpServers.memoreal.env || {};
+      if (cleanKey) {
+        config.mcpServers.memoreal.env.MEMOREAL_API_KEY = cleanKey;
+        config.mcpServers.memoreal.env.MEMORIA_API_KEY = cleanKey;
+      }
+    } else {
+      config.mcpServers.memoreal = {
+        ...(existingMcp || {}),
+        ...serverEntry,
+      };
+    }
+
+    writeIdeJson(filePath, config, isCreate);
+  }
+
+  // Helper for OpenAI Codex config.toml
+  function upsertCodexToml(filePath, targetMcpUrl, targetCleanKey) {
+    const memorealSectionLines = [
+      '[mcp_servers.memoreal]',
+      `url = "${targetMcpUrl}"`,
+    ];
+    if (targetCleanKey) {
+      memorealSectionLines.push(`http_headers = { "Authorization" = "Bearer ${targetCleanKey}" }`);
+    }
+    const memorealBlock = memorealSectionLines.join('\n') + '\n';
+
+    if (!fs.existsSync(filePath)) {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, memorealBlock, { mode: 0o600 });
+      try {
+        fs.chmodSync(filePath, 0o600);
+      } catch {}
+      updated.push({ file: filePath, status: 'created' });
+      return;
+    }
+
+    let raw;
+    try {
+      raw = fs.readFileSync(filePath, 'utf8');
+    } catch {
+      updated.push({ file: filePath, status: 'skipped_malformed_toml' });
+      return;
+    }
+
+    if (raw.includes('\0')) {
+      updated.push({ file: filePath, status: 'skipped_malformed_toml' });
+      return;
+    }
+
+    const bakPath = filePath + '.bak';
+    fs.copyFileSync(filePath, bakPath);
+    try {
+      fs.chmodSync(bakPath, 0o600);
+    } catch {}
+
+    const lines = raw.split(/\r?\n/);
+    const outLines = [];
+    let inMemoreal = false;
+    let replaced = false;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const sectionMatch = line.match(/^\s*\[([^\]]+)\]\s*$/);
+      if (sectionMatch) {
+        const sectionName = sectionMatch[1].trim();
+        if (sectionName === 'mcp_servers.memoreal' || sectionName.startsWith('mcp_servers.memoreal.')) {
+          if (!replaced) {
+            outLines.push(memorealBlock.trimEnd());
+            replaced = true;
+          }
+          inMemoreal = true;
+          continue;
+        } else {
+          inMemoreal = false;
+        }
+      }
+
+      if (!inMemoreal) {
+        outLines.push(line);
+      }
+    }
+
+    if (!replaced) {
+      const joined = outLines.join('\n').trimEnd();
+      const finalContent = joined ? joined + '\n\n' + memorealBlock : memorealBlock;
+      fs.writeFileSync(filePath, finalContent, { mode: 0o600 });
+    } else {
+      fs.writeFileSync(
+        filePath,
+        outLines.join('\n') + (outLines[outLines.length - 1] === '' ? '' : '\n'),
+        { mode: 0o600 }
+      );
+    }
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch {}
+    updated.push({ file: filePath, status: 'updated' });
+  }
+
+  // Helper for Goose config.yaml
+  function upsertGooseYaml(filePath, targetApiUrl, targetCleanKey, winTarget) {
+    const memorealLines = [
+      '  memoreal:',
+      `    cmd: ${winTarget ? 'cmd' : 'npx'}`,
+      '    args:',
+      ...(winTarget
+        ? ['      - /c', '      - npx', '      - -y', '      - "@kolivri/memoreal-mcp"']
+        : ['      - -y', '      - "@kolivri/memoreal-mcp"']),
+      '    envs:',
+      `      MEMOREAL_API_URL: ${targetApiUrl}`,
+    ];
+    if (targetCleanKey) {
+      memorealLines.push(`      MEMOREAL_API_KEY: ${targetCleanKey}`);
+    }
+    const memorealBlock = memorealLines.join('\n');
+
+    if (!fs.existsSync(filePath)) {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      const content = `extensions:\n${memorealBlock}\n`;
+      fs.writeFileSync(filePath, content, { mode: 0o600 });
+      try {
+        fs.chmodSync(filePath, 0o600);
+      } catch {}
+      updated.push({ file: filePath, status: 'created' });
+      return;
+    }
+
+    let raw;
+    try {
+      raw = fs.readFileSync(filePath, 'utf8');
+    } catch {
+      updated.push({ file: filePath, status: 'skipped_malformed_yaml' });
+      return;
+    }
+
+    if (raw.includes('\0')) {
+      updated.push({ file: filePath, status: 'skipped_malformed_yaml' });
+      return;
+    }
+
+    const bakPath = filePath + '.bak';
+    fs.copyFileSync(filePath, bakPath);
+    try {
+      fs.chmodSync(bakPath, 0o600);
+    } catch {}
+
+    const lines = raw.split(/\r?\n/);
+    const extIndex = lines.findIndex((l) => /^\s*extensions:\s*$/.test(l));
+
+    if (extIndex === -1) {
+      const joined = raw.trimEnd();
+      const finalContent = joined
+        ? `${joined}\n\nextensions:\n${memorealBlock}\n`
+        : `extensions:\n${memorealBlock}\n`;
+      fs.writeFileSync(filePath, finalContent, { mode: 0o600 });
+      try {
+        fs.chmodSync(filePath, 0o600);
+      } catch {}
+      updated.push({ file: filePath, status: 'updated' });
+      return;
+    }
+
+    let memorealStart = -1;
+    let memorealEnd = -1;
+    for (let i = extIndex + 1; i < lines.length; i++) {
+      const line = lines[i];
+      if (/^[^\s#]/.test(line)) {
+        break;
+      }
+      if (/^ {2}memoreal:\s*$/.test(line)) {
+        memorealStart = i;
+        memorealEnd = i + 1;
+        while (memorealEnd < lines.length) {
+          const nextLine = lines[memorealEnd];
+          if (/^ {2}[a-zA-Z0-9_-]+:/.test(nextLine) || /^[^\s#]/.test(nextLine)) {
+            break;
+          }
+          memorealEnd++;
+        }
+        break;
+      }
+    }
+
+    if (memorealStart !== -1) {
+      lines.splice(memorealStart, memorealEnd - memorealStart, memorealBlock);
+    } else {
+      lines.splice(extIndex + 1, 0, memorealBlock);
+    }
+
+    fs.writeFileSync(
+      filePath,
+      lines.join('\n') + (lines[lines.length - 1] === '' ? '' : '\n'),
+      { mode: 0o600 }
+    );
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch {}
+    updated.push({ file: filePath, status: 'updated' });
+  }
+
+  // 1. OpenAI Codex: <codexDir>/config.toml and <codexDir>/mcp.json
+  const codexTomlPath = path.join(codexDir, 'config.toml');
+  const codexJsonPath = path.join(codexDir, 'mcp.json');
+  const shouldTouchCodex =
+    fs.existsSync(codexDir) ||
+    fs.existsSync(codexTomlPath) ||
+    fs.existsSync(codexJsonPath) ||
+    normalizedPreferred === 'codex';
+
+  if (shouldTouchCodex) {
+    upsertCodexToml(codexTomlPath, mcpUrl, cleanKey);
+    handleMcpServersIde(codexJsonPath, true);
+  }
+
+  // 2. OpenCode: <xdgConfig>/opencode/opencode.json (+ legacy / win32 candidates)
+  const opencodeCandidates = [path.join(xdgConfig, 'opencode', 'opencode.json')];
+  const legacyOpencode = path.join(resolvedHome, '.config', 'opencode', 'opencode.json');
+  if (!opencodeCandidates.includes(legacyOpencode)) {
+    opencodeCandidates.push(legacyOpencode);
+  }
+  if (isWin) {
+    const winOpencode = path.join(appData, 'opencode', 'opencode.json');
+    if (!opencodeCandidates.includes(winOpencode)) {
+      opencodeCandidates.push(winOpencode);
+    }
+  }
+
+  for (const opencodePath of opencodeCandidates) {
+    const opencodeDir = path.dirname(opencodePath);
+    const shouldTouchOpencode =
+      fs.existsSync(opencodePath) ||
+      fs.existsSync(opencodeDir) ||
+      (opencodePath === opencodeCandidates[0] && normalizedPreferred === 'opencode');
+
+    if (shouldTouchOpencode) {
+      const { parsed, isCreate, malformed } = readIdeJson(opencodePath);
+      if (malformed) {
+        updated.push({ file: opencodePath, status: 'skipped_malformed_json' });
+      } else {
+        const config = parsed || {
+          '$schema': 'https://opencode.ai/config.json',
+          mcp: {},
+        };
+        config.mcp = config.mcp || {};
+        if (config.mcp.memoreal && config.mcp.memoreal.type === 'local') {
+          config.mcp.memoreal.environment = config.mcp.memoreal.environment || {};
+          if (cleanKey) {
+            config.mcp.memoreal.environment.MEMOREAL_API_KEY = cleanKey;
+            config.mcp.memoreal.environment.MEMORIA_API_KEY = cleanKey;
+          }
+        } else {
+          const memorealEntry = {
+            type: 'remote',
+            url: mcpUrl,
+            enabled: true,
+          };
+          if (cleanKey) {
+            memorealEntry.headers = { Authorization: `Bearer ${cleanKey}` };
+          }
+          config.mcp.memoreal = {
+            ...(config.mcp.memoreal || {}),
+            ...memorealEntry,
+          };
+        }
+        if (config.mcpServers?.memoreal) {
+          delete config.mcpServers.memoreal;
+          if (Object.keys(config.mcpServers).length === 0) {
+            delete config.mcpServers;
+          }
+        }
+        writeIdeJson(opencodePath, config, isCreate);
+      }
+    }
+  }
+
+  // 3. Cursor: <resolvedHome>/.cursor/mcp.json
   const cursorPath = path.join(resolvedHome, '.cursor', 'mcp.json');
   const shouldTouchCursor =
     fs.existsSync(cursorPath) ||
@@ -438,7 +809,7 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     normalizedPreferred === 'cursor';
   handleMcpServersIde(cursorPath, shouldTouchCursor);
 
-  // Windsurf: <resolvedHome>/.codeium/windsurf/mcp_config.json
+  // 4. Windsurf: <resolvedHome>/.codeium/windsurf/mcp_config.json
   const windsurfPath = path.join(resolvedHome, '.codeium', 'windsurf', 'mcp_config.json');
   const shouldTouchWindsurf =
     fs.existsSync(windsurfPath) ||
@@ -446,50 +817,203 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     normalizedPreferred === 'windsurf';
   handleMcpServersIde(windsurfPath, shouldTouchWindsurf);
 
-  // VS Code: <resolvedHome>/.vscode/mcp.json
-  const vscodePath = path.join(resolvedHome, '.vscode', 'mcp.json');
-  const shouldTouchVscode =
-    fs.existsSync(vscodePath) ||
-    fs.existsSync(path.dirname(vscodePath)) ||
-    normalizedPreferred === 'vscode';
-  handleMcpServersIde(vscodePath, shouldTouchVscode);
+  // 5. VS Code / GitHub Copilot: <resolvedHome>/.vscode/mcp.json & <vscodeUserDir>/mcp.json
+  const vscodeHomePath = path.join(resolvedHome, '.vscode', 'mcp.json');
+  const shouldTouchVscodeHome =
+    fs.existsSync(vscodeHomePath) ||
+    fs.existsSync(path.dirname(vscodeHomePath)) ||
+    normalizedPreferred === 'vscode' ||
+    normalizedPreferred === 'copilot';
+  handleVscodeMcp(vscodeHomePath, shouldTouchVscodeHome);
 
-  // Claude Desktop:
-  const claudeDesktopPaths = [
-    path.join(resolvedHome, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json'),
-    path.join(resolvedHome, '.config', 'Claude', 'claude_desktop_config.json'),
-    path.join(resolvedHome, 'AppData', 'Roaming', 'Claude', 'claude_desktop_config.json'),
-  ];
+  const vscodeUserPath = path.join(vscodeUserDir, 'mcp.json');
+  const shouldTouchVscodeUser =
+    fs.existsSync(vscodeUserPath) ||
+    fs.existsSync(vscodeUserDir) ||
+    normalizedPreferred === 'vscode' ||
+    normalizedPreferred === 'copilot';
+  if (vscodeUserPath !== vscodeHomePath) {
+    handleVscodeMcp(vscodeUserPath, shouldTouchVscodeUser);
+  }
+
+  // 6. Claude Desktop: OS-specific desktop paths
   for (const desktopPath of claudeDesktopPaths) {
     const shouldTouchDesktop =
       fs.existsSync(desktopPath) ||
-      fs.existsSync(path.dirname(desktopPath));
+      fs.existsSync(path.dirname(desktopPath)) ||
+      (desktopPath === claudeDesktopPaths[0] && normalizedPreferred === 'claude-desktop');
     if (shouldTouchDesktop) {
       handleMcpServersIde(desktopPath, true);
     }
   }
 
-  // Codex CLI: <resolvedHome>/.codex/mcp.json
-  const codexPath = path.join(resolvedHome, '.codex', 'mcp.json');
-  const shouldTouchCodex =
-    fs.existsSync(codexPath) ||
-    fs.existsSync(path.dirname(codexPath)) ||
-    normalizedPreferred === 'codex';
-  if (shouldTouchCodex) {
-    handleMcpServersIde(codexPath, true);
-  }
-
-  // 3. Claude Code: <resolvedHome>/.claude.json (ONLY if already exists!)
+  // 7. Claude Code: <resolvedHome>/.claude.json (ONLY if already exists!)
   const claudeCodePath = path.join(resolvedHome, '.claude.json');
   if (fs.existsSync(claudeCodePath)) {
     handleMcpServersIde(claudeCodePath, true);
   }
 
+  // 8. Zed: <xdgConfig>/zed/settings.json, win32 <appData>/Zed/settings.json, darwin Library/...
+  const zedCandidates = isWin
+    ? [path.join(appData, 'Zed', 'settings.json'), path.join(xdgConfig, 'zed', 'settings.json')]
+    : [path.join(xdgConfig, 'zed', 'settings.json')];
+  if (platform === 'darwin') {
+    const macZed = path.join(resolvedHome, 'Library', 'Application Support', 'Zed', 'settings.json');
+    if (!zedCandidates.includes(macZed)) {
+      zedCandidates.push(macZed);
+    }
+  }
+
+  for (const zedPath of zedCandidates) {
+    const shouldTouchZed =
+      fs.existsSync(zedPath) ||
+      fs.existsSync(path.dirname(zedPath)) ||
+      (zedPath === zedCandidates[0] && normalizedPreferred === 'zed');
+
+    if (shouldTouchZed) {
+      const { parsed, isCreate, malformed } = readIdeJson(zedPath);
+      if (malformed) {
+        updated.push({ file: zedPath, status: 'skipped_malformed_json' });
+      } else {
+        const config = parsed || {};
+        config.context_servers = config.context_servers || {};
+        config.context_servers.memoreal = {
+          command: {
+            path: isWin ? 'cmd' : 'npx',
+            args: isWin
+              ? ['/c', 'npx', '-y', '@kolivri/memoreal-mcp']
+              : ['-y', '@kolivri/memoreal-mcp'],
+            env: {
+              ...(cleanKey ? { MEMOREAL_API_KEY: cleanKey } : {}),
+              MEMOREAL_API_URL: cleanUrl,
+            },
+          },
+        };
+        writeIdeJson(zedPath, config, isCreate);
+      }
+    }
+  }
+
+  // 9. Gemini CLI: <resolvedHome>/.gemini/settings.json
+  const geminiPath = path.join(resolvedHome, '.gemini', 'settings.json');
+  const shouldTouchGemini =
+    fs.existsSync(geminiPath) ||
+    fs.existsSync(path.dirname(geminiPath)) ||
+    normalizedPreferred === 'gemini' ||
+    normalizedPreferred === 'gemini-cli';
+  handleMcpServersIde(geminiPath, shouldTouchGemini);
+
+  // 10. Cline: <vscodeGlobalStorage>/saoudrizwan.claude-dev/settings/cline_mcp_settings.json
+  const clineDir = path.join(vscodeGlobalStorage, 'saoudrizwan.claude-dev');
+  const clinePath = path.join(clineDir, 'settings', 'cline_mcp_settings.json');
+  const shouldTouchCline =
+    fs.existsSync(clinePath) || fs.existsSync(clineDir) || normalizedPreferred === 'cline';
+  writeStdioMcpJson(clinePath, shouldTouchCline);
+
+  // 11. Roo Code: <vscodeGlobalStorage>/rooveterinaryinc.roo-cline/settings/mcp_settings.json
+  const rooDir = path.join(vscodeGlobalStorage, 'rooveterinaryinc.roo-cline');
+  const rooPath = path.join(rooDir, 'settings', 'mcp_settings.json');
+  const shouldTouchRoo =
+    fs.existsSync(rooPath) ||
+    fs.existsSync(rooDir) ||
+    normalizedPreferred === 'roo-code' ||
+    normalizedPreferred === 'roo';
+  writeStdioMcpJson(rooPath, shouldTouchRoo);
+
+  // 12. Kilo Code: <vscodeGlobalStorage>/kilocode.kilo-code/settings/mcp_settings.json
+  const kiloDir = path.join(vscodeGlobalStorage, 'kilocode.kilo-code');
+  const kiloPath = path.join(kiloDir, 'settings', 'mcp_settings.json');
+  const shouldTouchKilo =
+    fs.existsSync(kiloPath) ||
+    fs.existsSync(kiloDir) ||
+    normalizedPreferred === 'kilo-code' ||
+    normalizedPreferred === 'kilo';
+  writeStdioMcpJson(kiloPath, shouldTouchKilo);
+
+  // 13. Continue: <resolvedHome>/.continue/mcpServers/memoreal.json
+  const continueDir = path.join(resolvedHome, '.continue');
+  const continuePath = path.join(continueDir, 'mcpServers', 'memoreal.json');
+  const shouldTouchContinue =
+    fs.existsSync(continuePath) || fs.existsSync(continueDir) || normalizedPreferred === 'continue';
+  writeStdioMcpJson(continuePath, shouldTouchContinue);
+
+  // 14. Goose: <xdgConfig>/goose/config.yaml or <appData>/Block/goose/config/config.yaml
+  const gooseCandidates = isWin
+    ? [
+        path.join(appData, 'Block', 'goose', 'config', 'config.yaml'),
+        path.join(xdgConfig, 'goose', 'config.yaml'),
+      ]
+    : [path.join(xdgConfig, 'goose', 'config.yaml')];
+
+  for (const goosePath of gooseCandidates) {
+    const shouldTouchGoose =
+      fs.existsSync(goosePath) ||
+      fs.existsSync(path.dirname(goosePath)) ||
+      (goosePath === gooseCandidates[0] && normalizedPreferred === 'goose');
+    if (shouldTouchGoose) {
+      upsertGooseYaml(goosePath, cleanUrl, cleanKey, isWin);
+    }
+  }
+
+  // 15. Sourcegraph Amp: <xdgConfig>/amp/settings.json
+  const ampPath = path.join(xdgConfig, 'amp', 'settings.json');
+  const shouldTouchAmp =
+    fs.existsSync(ampPath) || fs.existsSync(path.dirname(ampPath)) || normalizedPreferred === 'amp';
+  if (shouldTouchAmp) {
+    const { parsed, isCreate, malformed } = readIdeJson(ampPath);
+    if (malformed) {
+      updated.push({ file: ampPath, status: 'skipped_malformed_json' });
+    } else {
+      const config = parsed || {};
+      config['amp.mcpServers'] = config['amp.mcpServers'] || {};
+      const memorealEntry = { url: mcpUrl };
+      if (cleanKey) {
+        memorealEntry.headers = { Authorization: `Bearer ${cleanKey}` };
+      }
+      config['amp.mcpServers'].memoreal = {
+        ...(config['amp.mcpServers'].memoreal || {}),
+        ...memorealEntry,
+      };
+      writeIdeJson(ampPath, config, isCreate);
+    }
+  }
+
+  // 16. AWS Kiro: <resolvedHome>/.kiro/settings/mcp.json
+  const kiroPath = path.join(resolvedHome, '.kiro', 'settings', 'mcp.json');
+  const shouldTouchKiro =
+    fs.existsSync(kiroPath) || fs.existsSync(path.dirname(kiroPath)) || normalizedPreferred === 'kiro';
+  handleMcpServersIde(kiroPath, shouldTouchKiro);
+
+  // 17. Amazon Q: <resolvedHome>/.aws/amazonq/mcp.json
+  const qPath = path.join(resolvedHome, '.aws', 'amazonq', 'mcp.json');
+  const shouldTouchQ =
+    fs.existsSync(qPath) ||
+    fs.existsSync(path.dirname(qPath)) ||
+    normalizedPreferred === 'amazon-q' ||
+    normalizedPreferred === 'amazonq' ||
+    normalizedPreferred === 'q';
+  handleMcpServersIde(qPath, shouldTouchQ);
+
+  // 18. Trae: <traeUserDir>/mcp.json
+  const traePath = path.join(traeUserDir, 'mcp.json');
+  const shouldTouchTrae =
+    fs.existsSync(traePath) || fs.existsSync(traeUserDir) || normalizedPreferred === 'trae';
+  handleMcpServersIde(traePath, shouldTouchTrae);
+
   return { updated };
 }
 
-export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferredTool } = {}) {
-  const resolvedHome = resolveHomeDir({ homeDir, env });
+export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferredTool, platform } = {}) {
+  const osPaths = resolveOsPaths({ homeDir, env, platform });
+  const {
+    home: resolvedHome,
+    xdgConfig,
+    appData,
+    localAppData,
+    vscodeUserDir,
+    codexDir,
+  } = osPaths;
+  const isWin = (platform || process.platform) === 'win32';
   const normalizedPreferred = (preferredTool || '').toLowerCase().trim();
   const provisioned = [];
   const updated = [];
@@ -584,30 +1108,47 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
     }
   }
 
-  // 1. Install <homeDir>/.memoreal/bin/memoreal-ns (0o755) with .bak backup
-  const binSource = path.join(PACKAGE_ROOT, 'bin', 'memoreal-ns');
-  const binTarget = path.join(resolvedHome, '.memoreal', 'bin', 'memoreal-ns');
-  copyFileWithBak(binSource, binTarget, 0o755);
-
-  // 2. OpenCode: <homeDir>/.config/opencode exists or preferredTool === 'opencode'
-  const opencodeDir = path.join(resolvedHome, '.config', 'opencode');
-  const shouldTouchOpencode =
-    fs.existsSync(opencodeDir) || normalizedPreferred === 'opencode';
-
-  if (shouldTouchOpencode) {
-    const opencodePluginSrc = path.join(PACKAGE_ROOT, 'opencode', 'memoreal-hooks.js');
-    const opencodePluginDest = path.join(opencodeDir, 'plugins', 'memoreal-hooks.js');
-    copyFileWithBak(opencodePluginSrc, opencodePluginDest, 0o644);
-
-    const skillsSrc = path.join(PACKAGE_ROOT, 'skills');
-    const opencodeSkillsDest = path.join(opencodeDir, 'skills');
-    copyDirectoryRecursiveWithBak(skillsSrc, opencodeSkillsDest);
-
-    const opencodeAgentsMd = path.join(opencodeDir, 'AGENTS.md');
-    upsertMarkdownWithBak(opencodeAgentsMd);
+  // 1. Install <homeDir>/.memoreal/bin/ {memoreal-ns, memoreal-ns.mjs, memoreal-ns.cmd, memoreal-hook.mjs} (0o755) with .bak backup
+  const binScripts = ['memoreal-ns', 'memoreal-ns.mjs', 'memoreal-ns.cmd', 'memoreal-hook.mjs'];
+  for (const scriptName of binScripts) {
+    const binSource = path.join(PACKAGE_ROOT, 'bin', scriptName);
+    const binTarget = path.join(resolvedHome, '.memoreal', 'bin', scriptName);
+    copyFileWithBak(binSource, binTarget, 0o755);
   }
 
-  // 3. Claude Code: <homeDir>/.claude exists or preferredTool === 'claude-code' | 'claude'
+  // 2. OpenCode: xdgConfig/opencode (+ legacy ~/.config/opencode and win32 appData/opencode)
+  const opencodeDirs = [path.join(xdgConfig, 'opencode')];
+  const legacyOpencodeDir = path.join(resolvedHome, '.config', 'opencode');
+  if (!opencodeDirs.includes(legacyOpencodeDir)) {
+    opencodeDirs.push(legacyOpencodeDir);
+  }
+  if (isWin) {
+    const winOpencodeDir = path.join(appData, 'opencode');
+    if (!opencodeDirs.includes(winOpencodeDir)) {
+      opencodeDirs.push(winOpencodeDir);
+    }
+  }
+
+  for (const opDir of opencodeDirs) {
+    const shouldTouchOpencode =
+      fs.existsSync(opDir) ||
+      (opDir === opencodeDirs[0] && normalizedPreferred === 'opencode');
+
+    if (shouldTouchOpencode) {
+      const opencodePluginSrc = path.join(PACKAGE_ROOT, 'opencode', 'memoreal-hooks.js');
+      const opencodePluginDest = path.join(opDir, 'plugins', 'memoreal-hooks.js');
+      copyFileWithBak(opencodePluginSrc, opencodePluginDest, 0o644);
+
+      const skillsSrc = path.join(PACKAGE_ROOT, 'skills');
+      const opencodeSkillsDest = path.join(opDir, 'skills');
+      copyDirectoryRecursiveWithBak(skillsSrc, opencodeSkillsDest);
+
+      const opencodeAgentsMd = path.join(opDir, 'AGENTS.md');
+      upsertMarkdownWithBak(opencodeAgentsMd);
+    }
+  }
+
+  // 3. Claude Code: <resolvedHome>/.claude exists or preferredTool === 'claude-code' | 'claude'
   const claudeDir = path.join(resolvedHome, '.claude');
   const shouldTouchClaude =
     fs.existsSync(claudeDir) ||
@@ -672,25 +1213,46 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
               const matcher = group.matcher || '';
               const hooksList = Array.isArray(group.hooks) ? group.hooks : [];
 
-              const nonDuplicateHooks = hooksList.filter((hook) => {
+              const forwardSlashedHome = resolvedHome.replace(/\\/g, '/');
+              const matcherArg = matcher || 'all';
+
+              const nonDuplicateHooks = [];
+
+              for (const hook of hooksList) {
                 const marker = hook.command
                   ? (hook.command.match(/\[(memoreal|memoria)-[^\]]+\]/)?.[0] || null)
                   : null;
-                return !existingGroups.some((eg) => {
-                  if ((eg.matcher || '') !== matcher) return false;
-                  return (eg.hooks || []).some((eh) => {
-                    if (eh.command === hook.command) return true;
+
+                const rewrittenCommand = marker
+                  ? `node "${forwardSlashedHome}/.memoreal/bin/memoreal-hook.mjs" ${eventName} ${matcherArg} ${marker}`
+                  : hook.command;
+
+                const targetHook = { ...hook, command: rewrittenCommand };
+
+                let isDuplicate = false;
+                for (const eg of existingGroups) {
+                  if ((eg.matcher || '') !== matcher) continue;
+                  for (const eh of (eg.hooks || [])) {
+                    if (eh.command === rewrittenCommand) {
+                      isDuplicate = true;
+                      break;
+                    }
                     if (marker && typeof eh.command === 'string') {
                       const baseMarker = marker.replace('memoria-', 'memoreal-');
-                      return (
-                        eh.command.includes(marker) ||
-                        eh.command.includes(baseMarker)
-                      );
+                      if (eh.command.includes(marker) || eh.command.includes(baseMarker)) {
+                        eh.command = rewrittenCommand;
+                        isDuplicate = true;
+                        break;
+                      }
                     }
-                    return false;
-                  });
-                });
-              });
+                  }
+                  if (isDuplicate) break;
+                }
+
+                if (!isDuplicate) {
+                  nonDuplicateHooks.push(targetHook);
+                }
+              }
 
               if (nonDuplicateHooks.length === 0) continue;
 
@@ -733,7 +1295,7 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
     upsertMarkdownWithBak(claudeMdPath);
   }
 
-  // 4. Cursor: <homeDir>/.cursor exists or preferredTool === 'cursor'
+  // 4. Cursor: <resolvedHome>/.cursor exists or preferredTool === 'cursor'
   const cursorDir = path.join(resolvedHome, '.cursor');
   const shouldTouchCursor =
     fs.existsSync(cursorDir) || normalizedPreferred === 'cursor';
@@ -754,15 +1316,108 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
     }
   }
 
-  // 5. Codex: <homeDir>/.codex exists or preferredTool === 'codex'
-  const codexDir = path.join(resolvedHome, '.codex');
+  // 5. Codex: <codexDir> exists or preferredTool === 'codex' (.codex/AGENTS.md + .codex/skills/*)
   const shouldTouchCodex =
     fs.existsSync(codexDir) || normalizedPreferred === 'codex';
 
   if (shouldTouchCodex) {
     const codexAgentsMd = path.join(codexDir, 'AGENTS.md');
     upsertMarkdownWithBak(codexAgentsMd);
+
+    const skillsSrc = path.join(PACKAGE_ROOT, 'skills');
+    const codexSkillsDest = path.join(codexDir, 'skills');
+    copyDirectoryRecursiveWithBak(skillsSrc, codexSkillsDest);
   }
+
+  // 6. Windsurf: memories/global_rules.md
+  const windsurfDir = path.join(resolvedHome, '.codeium', 'windsurf');
+  const shouldTouchWindsurf =
+    fs.existsSync(windsurfDir) || normalizedPreferred === 'windsurf';
+
+  if (shouldTouchWindsurf) {
+    const windsurfRules = path.join(windsurfDir, 'memories', 'global_rules.md');
+    upsertMarkdownWithBak(windsurfRules);
+  }
+
+  // 7. Gemini CLI: .gemini/GEMINI.md
+  const geminiDir = path.join(resolvedHome, '.gemini');
+  const shouldTouchGemini =
+    fs.existsSync(geminiDir) ||
+    normalizedPreferred === 'gemini' ||
+    normalizedPreferred === 'gemini-cli';
+
+  if (shouldTouchGemini) {
+    const geminiMd = path.join(geminiDir, 'GEMINI.md');
+    upsertMarkdownWithBak(geminiMd);
+  }
+
+  // 8. Amp: <xdgConfig>/amp/AGENTS.md
+  const ampDir = path.join(xdgConfig, 'amp');
+  const shouldTouchAmp =
+    fs.existsSync(ampDir) || normalizedPreferred === 'amp';
+
+  if (shouldTouchAmp) {
+    const ampAgentsMd = path.join(ampDir, 'AGENTS.md');
+    upsertMarkdownWithBak(ampAgentsMd);
+  }
+
+  // 9. Kiro: <resolvedHome>/.kiro/steering/memoreal.md
+  const kiroDir = path.join(resolvedHome, '.kiro');
+  const shouldTouchKiro =
+    fs.existsSync(kiroDir) || normalizedPreferred === 'kiro';
+
+  if (shouldTouchKiro) {
+    const kiroSteering = path.join(kiroDir, 'steering', 'memoreal.md');
+    upsertMarkdownWithBak(kiroSteering);
+  }
+
+  // 10. Aider: <resolvedHome>/.memoreal/CONVENTIONS.md
+  const aiderConfig = path.join(resolvedHome, '.aider.conf.yml');
+  const shouldTouchAider =
+    fs.existsSync(aiderConfig) || normalizedPreferred === 'aider';
+
+  if (shouldTouchAider) {
+    const aiderConventions = path.join(resolvedHome, '.memoreal', 'CONVENTIONS.md');
+    upsertMarkdownWithBak(aiderConventions);
+  }
+
+  // 11. Project instructions: .github/copilot-instructions.md, .clinerules, .roorules
+  if (projectDir) {
+    const githubDir = path.join(projectDir, '.github');
+    const copilotMd = path.join(githubDir, 'copilot-instructions.md');
+    if (
+      fs.existsSync(githubDir) &&
+      (normalizedPreferred === 'vscode' ||
+        normalizedPreferred === 'copilot' ||
+        fs.existsSync(copilotMd))
+    ) {
+      upsertMarkdownWithBak(copilotMd);
+    }
+
+    const clineRules = path.join(projectDir, '.clinerules');
+    if (
+      fs.existsSync(clineRules) ||
+      (normalizedPreferred === 'cline' && fs.existsSync(path.join(projectDir, '.vscode')))
+    ) {
+      upsertMarkdownWithBak(clineRules);
+    }
+
+    const rooRules = path.join(projectDir, '.roorules');
+    if (
+      fs.existsSync(rooRules) ||
+      ((normalizedPreferred === 'roo-code' || normalizedPreferred === 'roo') &&
+        fs.existsSync(path.join(projectDir, '.vscode')))
+    ) {
+      upsertMarkdownWithBak(rooRules);
+    }
+  }
+
+  return {
+    provisioned,
+    updated,
+    skipped,
+  };
+}
 
   return {
     provisioned,

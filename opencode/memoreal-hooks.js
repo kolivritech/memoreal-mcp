@@ -72,17 +72,19 @@ const CORRECTION_PATTERNS = [
 const SKIP_ENCODE_EXT = /\.(json|lock|sum|toml|yaml|yml|cfg|ini)$|\.env/i
 const CODE_FILE_EXT =
   /\.(rs|py|ts|tsx|js|jsx|mjs|cjs|go|java|kt|kts|c|h|cc|cpp|hpp|cxx|cs|rb|php|swift|scala|sh|bash|zsh|sql|proto)$/i
-const PLAN_PATH_REGEX = /(?:^|\/)prd\/|(\.claude\/plans\/|\.opencode\/plans\/|docs\/.*plan|docs\/.*roadmap|design-log\/)/i
+const PLAN_PATH_REGEX =
+  /(?:^|[/\\])prd[/\\]|(\.claude[/\\]plans[/\\]|\.opencode[/\\]plans[/\\]|docs[/\\][^\r\n]*plan|docs[/\\][^\r\n]*roadmap|design-log[/\\])/i
 const SYSTEM_SKILL_PATH_REGEX =
-  /(\/\.claude\/plugins\/|\/\.claude\/skills\/|\/\.agents\/skills\/|\/\.config\/opencode\/)/
+  /([/\\]\.claude[/\\]plugins[/\\]|[/\\]\.claude[/\\]skills[/\\]|[/\\]\.agents[/\\]skills[/\\]|[/\\]\.config[/\\]opencode[/\\]|[/\\]opencode[/\\]skills[/\\]|[/\\]opencode[/\\]plugins[/\\])/
 
 export function deriveNamespace(cwd) {
-  let p = cwd || process.cwd()
+  let p = (cwd || process.cwd()).replace(/\\/g, "/")
   p = p
-    .replace(/\/\.worktrees\/.*$/, "")
-    .replace(/\/\.claude\/worktrees\/.*$/, "")
-    .replace(/\/\.opencode\/worktrees\/.*$/, "")
-  return p.replace(/\//g, "-")
+    .replace(/\/\.worktrees(?:\/.*)?$/, "")
+    .replace(/\/\.claude\/worktrees(?:\/.*)?$/, "")
+    .replace(/\/\.opencode\/worktrees(?:\/.*)?$/, "")
+    .replace(/\/\.codex\/worktrees(?:\/.*)?$/, "")
+  return p.replace(/:\//g, "-").replace(/:/g, "-").replace(/\//g, "-")
 }
 
 function gitOutput(cwd, args) {
@@ -96,9 +98,12 @@ function gitOutput(cwd, args) {
   }
 }
 
-export function resolveCloudConfig(homeDir = process.env.MEMOREAL_HOME || process.env.HOME || homedir()) {
+export function resolveCloudConfig(
+  homeDir = process.env.MEMOREAL_HOME || process.env.HOME || process.env.USERPROFILE || homedir()
+) {
   const isExplicitHomePassed = arguments.length > 0 && homeDir !== undefined
-  const resolvedHome = homeDir || process.env.MEMOREAL_HOME || process.env.HOME || homedir()
+  const resolvedHome =
+    homeDir || process.env.MEMOREAL_HOME || process.env.HOME || process.env.USERPROFILE || homedir()
 
   const isExplicitEmptyAmbientKey =
     !isExplicitHomePassed &&
@@ -108,9 +113,17 @@ export function resolveCloudConfig(homeDir = process.env.MEMOREAL_HOME || proces
 
   const fileVars = {}
   if (!isExplicitEmptyAmbientKey) {
-    for (const dirName of [".memoreal", ".memoria"]) {
+    const configDirs = [
+      join(resolvedHome, ".memoreal"),
+      join(resolvedHome, ".memoria"),
+    ]
+    if (process.env.XDG_CONFIG_HOME) {
+      configDirs.push(join(process.env.XDG_CONFIG_HOME, "memoreal"))
+      configDirs.push(join(process.env.XDG_CONFIG_HOME, "memoria"))
+    }
+    for (const configDir of configDirs) {
       try {
-        const raw = readFileSync(join(resolvedHome, dirName, "config.env"), "utf8")
+        const raw = readFileSync(join(configDir, "config.env"), "utf8")
         for (const line of raw.split(/\r?\n/)) {
           const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/)
           if (!m) continue
@@ -232,8 +245,10 @@ export async function fetchSessionStartContext(cwd, homeDir) {
 
 export function buildReadSuffix(file, ns, homeDir) {
   if (!resolveCloudConfig(homeDir).apiKey) return ""
-  if (!file || SYSTEM_SKILL_PATH_REGEX.test(file)) return ""
-  if (PLAN_PATH_REGEX.test(file) || /\.md$/i.test(file)) {
+  if (!file) return ""
+  const norm = file.replace(/\\/g, "/")
+  if (SYSTEM_SKILL_PATH_REGEX.test(norm) || SYSTEM_SKILL_PATH_REGEX.test(file)) return ""
+  if (PLAN_PATH_REGEX.test(norm) || /\.md$/i.test(norm)) {
     return `\n\n[memoreal-recall-doc] Reading: ${file}\nRecall related memories from Memoreal (namespace: ${ns}) about this file: prior edits, progress updates, decisions, related plans, ideas, reflections, workflow patterns, consolidated patterns, and context from previous sessions. Show the user what Memoreal knows about this file before proceeding.`
   }
   return ""
@@ -241,8 +256,10 @@ export function buildReadSuffix(file, ns, homeDir) {
 
 export function buildWriteSuffix(file, ns, homeDir) {
   if (!resolveCloudConfig(homeDir).apiKey) return ""
-  if (!file || SKIP_ENCODE_EXT.test(file)) return ""
-  if (PLAN_PATH_REGEX.test(file)) {
+  if (!file) return ""
+  const norm = file.replace(/\\/g, "/")
+  if (SKIP_ENCODE_EXT.test(norm)) return ""
+  if (PLAN_PATH_REGEX.test(norm)) {
     return `\n\n[memoreal-encode-plan] Plan file written: ${file}
 Encode this plan into Memoreal (namespace: ${ns}). Create MULTIPLE memories:
 1. (type: semantic) Plan overview: title, goals, phase structure, and current status
@@ -256,7 +273,7 @@ Encode this plan into Memoreal (namespace: ${ns}). Create MULTIPLE memories:
 9. (type: semantic) Workflow: how we are working on this plan — tools, processes, patterns that help or hinder
 Include the file path in context metadata for every memory.`
   }
-  if (/\.(md|markdown)$/i.test(file)) {
+  if (/\.(md|markdown)$/i.test(norm)) {
     return `\n\n[memoreal-encode-doc] Markdown document written: ${file}
 Encode into Memoreal (namespace: ${ns}). Create memories for:
 1. (type: semantic) Document purpose, structure, and key content
@@ -264,7 +281,7 @@ Encode into Memoreal (namespace: ${ns}). Create memories for:
 3. (type: episodic) Relationships to other project work and plans
 Include the file path in context metadata.`
   }
-  if (CODE_FILE_EXT.test(file)) {
+  if (CODE_FILE_EXT.test(norm)) {
     return `\n\n[memoreal-encode-code] Code file written: ${file}. Re-encode this code into Memoreal (namespace: ${ns}) so search_code, explain_code, and find_references stay current: encode the key definitions (functions, types, classes) with their signatures, purpose, and notable logic as type semantic memories, salience 0.6, with the file path in context. Search before encoding so dedup can merge near-duplicates. For a full structural re-index of the project, run the memoreal-sync-code skill.`
   }
   return `\n\n[memoreal-encode-file] File written: ${file}. Apply write gate: only encode if this file contains a key definition, decision, or pattern worth remembering across sessions. Skip boilerplate. If encoding, use namespace ${ns}, type semantic, salience 0.5. Include file path in context.`
@@ -272,8 +289,10 @@ Include the file path in context metadata.`
 
 export function buildEditSuffix(file, ns, homeDir) {
   if (!resolveCloudConfig(homeDir).apiKey) return ""
-  if (!file || SKIP_ENCODE_EXT.test(file)) return ""
-  if (PLAN_PATH_REGEX.test(file)) {
+  if (!file) return ""
+  const norm = file.replace(/\\/g, "/")
+  if (SKIP_ENCODE_EXT.test(norm)) return ""
+  if (PLAN_PATH_REGEX.test(norm)) {
     return `\n\n[memoreal-encode-plan] Plan file updated: ${file}
 Encode this change into Memoreal (namespace: ${ns}). Create memories for:
 1. (type: episodic) What specifically changed in the plan and why
@@ -284,14 +303,14 @@ Encode this change into Memoreal (namespace: ${ns}). Create memories for:
 6. (type: semantic) Workflow ideas: better ways to work on this plan based on what just happened
 Include the file path in context metadata.`
   }
-  if (/\.(md|markdown)$/i.test(file)) {
+  if (/\.(md|markdown)$/i.test(norm)) {
     return `\n\n[memoreal-encode-doc] Markdown document edited: ${file}
 Encode the change into Memoreal (namespace: ${ns}):
 1. (type: episodic) What changed and why
 2. (type: semantic) Any new knowledge, decisions, or patterns
 Include the file path in context metadata.`
   }
-  if (CODE_FILE_EXT.test(file)) {
+  if (CODE_FILE_EXT.test(norm)) {
     return `\n\n[memoreal-encode-code] Code file edited: ${file}. Re-encode the changed code into Memoreal (namespace: ${ns}): encode the updated definitions and logic (what changed and the new behavior) as type semantic, salience 0.6, with the file path in context, so search_code, explain_code, and find_references reflect the current code. Search before encoding to avoid duplicates. For a full structural re-index, run the memoreal-sync-code skill.`
   }
   return `\n\n[memoreal-encode-file] File edited: ${file}. Apply write gate: only encode if this edit represents a meaningful decision, pattern, or lesson. Skip routine changes. If encoding, use namespace ${ns}, type semantic, salience 0.5. Include file path and what changed.`
