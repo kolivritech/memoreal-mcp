@@ -15,7 +15,11 @@ import {
   promptHidden,
   verifyApiKeyAuth,
 } from '../src/wizard.mjs';
-import { deriveProjectNamespace } from '../src/bootstrap.mjs';
+import {
+  deriveProjectNamespace,
+  bootstrapProjectContext,
+  hasProjectMarkers,
+} from '../src/bootstrap.mjs';
 
 describe('wizard-unit', () => {
   let tmpHome;
@@ -1663,6 +1667,80 @@ describe('wizard-unit', () => {
       const ns4 = deriveProjectNamespace('/home/alice/repo/.codex/worktrees/feat-branch');
       assert.equal(ns4, '-home-alice-repo');
       assert.equal(ns4.includes(':'), false);
+    });
+  });
+
+  describe('cross-OS project markers and doc importing', () => {
+    let tmpProj;
+
+    beforeEach(() => {
+      tmpProj = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-marker-test-'));
+    });
+
+    afterEach(() => {
+      if (tmpProj && fs.existsSync(tmpProj)) {
+        fs.rmSync(tmpProj, { recursive: true, force: true });
+      }
+    });
+
+    it('hasProjectMarkers recognizes lowercase claude.md, agents.md, and .claude/CLAUDE.md', () => {
+      // 1. claude.md
+      const dir1 = path.join(tmpProj, 'p1');
+      fs.mkdirSync(dir1, { recursive: true });
+      fs.writeFileSync(path.join(dir1, 'claude.md'), '# Claude');
+      assert.equal(hasProjectMarkers(dir1), true);
+
+      // 2. agents.md
+      const dir2 = path.join(tmpProj, 'p2');
+      fs.mkdirSync(dir2, { recursive: true });
+      fs.writeFileSync(path.join(dir2, 'agents.md'), '# Agents');
+      assert.equal(hasProjectMarkers(dir2), true);
+
+      // 3. .claude/CLAUDE.md
+      const dir3 = path.join(tmpProj, 'p3');
+      fs.mkdirSync(path.join(dir3, '.claude'), { recursive: true });
+      fs.writeFileSync(path.join(dir3, '.claude', 'CLAUDE.md'), '# Claude Nested');
+      assert.equal(hasProjectMarkers(dir3), true);
+
+      // 4. Empty dir
+      const dir4 = path.join(tmpProj, 'p4');
+      fs.mkdirSync(dir4, { recursive: true });
+      assert.equal(hasProjectMarkers(dir4), false);
+    });
+
+    it('bootstrapProjectContext imports .claude/CLAUDE.md and lowercase agents.md / claude.md without double-importing on case-insensitive filesystems', async () => {
+      fs.mkdirSync(path.join(tmpProj, '.claude'), { recursive: true });
+      fs.writeFileSync(path.join(tmpProj, '.claude', 'CLAUDE.md'), '# Nested Claude Instructions');
+      fs.writeFileSync(path.join(tmpProj, 'agents.md'), '# Agent Instructions');
+      fs.writeFileSync(path.join(tmpProj, 'CLAUDE.md'), '# Root Claude Instructions');
+
+      const importCalls = [];
+      const mockFetch = async (url, opts) => {
+        if (url.endsWith('/v1/memories/import')) {
+          const body = JSON.parse(opts.body);
+          importCalls.push({ url, body });
+          return { ok: true, status: 200, json: async () => ({ success: true }) };
+        }
+        if (url.endsWith('/v1/memories/batch')) {
+          return { ok: true, status: 200, json: async () => ({ success: true }) };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const res = await bootstrapProjectContext({
+        projectDir: tmpProj,
+        apiUrl: 'https://mock.memoria.kolivri.com',
+        apiKey: 'mem_dev_sample_key',
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(res.success, true);
+      assert.ok(res.docsImported.includes('.claude/CLAUDE.md'));
+      assert.ok(res.docsImported.includes('agents.md'));
+
+      // Case-insensitivity check: root CLAUDE.md is imported exactly once (never duplicated as claude.md)
+      const rootClaudeImports = res.docsImported.filter((d) => d.toLowerCase() === 'claude.md');
+      assert.equal(rootClaudeImports.length, 1, 'Root CLAUDE.md must be imported exactly once without case-insensitive duplicates');
     });
   });
 });

@@ -70,6 +70,7 @@ export function resolveOsPaths({ homeDir, env = process.env, platform = process.
   const xdgConfig = env.XDG_CONFIG_HOME || path.join(home, '.config');
   const appData = env.APPDATA || path.join(home, 'AppData', 'Roaming');
   const localAppData = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const claudeDir = env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
   const codexDir = env.CODEX_HOME || path.join(home, '.codex');
   const vscodeUserDir =
     platform === 'win32'
@@ -114,7 +115,22 @@ export function resolveOsPaths({ homeDir, env = process.env, platform = process.
     traeUserDir,
     claudeDesktopPaths,
     codexDir,
+    claudeDir,
   };
+}
+
+export function resolveCaseInsensitiveMdPath(dir, defaultName) {
+  try {
+    if (fs.existsSync(dir)) {
+      const entries = fs.readdirSync(dir);
+      const targetLower = defaultName.toLowerCase();
+      const match = entries.find((e) => e.toLowerCase() === targetLower);
+      if (match) {
+        return path.join(dir, match);
+      }
+    }
+  } catch {}
+  return path.join(dir, defaultName);
 }
 
 export const HARNESS_REGISTRY = [
@@ -1080,12 +1096,16 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
   }
 
   function upsertMarkdownWithBak(targetFile) {
-    const blockContent = getMemorealMarkdownBlock();
-    if (!blockContent) return;
+    const rawBlockContent = getMemorealMarkdownBlock();
+    if (!rawBlockContent) return;
     fs.mkdirSync(path.dirname(targetFile), { recursive: true });
     const isCreate = !fs.existsSync(targetFile);
     if (!isCreate) {
       const existing = fs.readFileSync(targetFile, 'utf8');
+      const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+      const blockContent =
+        eol === '\r\n' ? rawBlockContent.replace(/\r?\n/g, '\r\n') : rawBlockContent;
+
       const bakPath = targetFile + '.bak';
       fs.copyFileSync(targetFile, bakPath);
       try {
@@ -1102,12 +1122,14 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
         updatedContent = existing.replace(memoriaRegex, blockContent);
       } else {
         const trimmed = existing.trimEnd();
-        updatedContent = trimmed ? `${trimmed}\n\n${blockContent}\n` : `${blockContent}\n`;
+        updatedContent = trimmed
+          ? `${trimmed}${eol}${eol}${blockContent}${eol}`
+          : `${blockContent}${eol}`;
       }
       fs.writeFileSync(targetFile, updatedContent, { mode: 0o644 });
       recordAction(targetFile, 'updated');
     } else {
-      fs.writeFileSync(targetFile, `${blockContent}\n`, { mode: 0o644 });
+      fs.writeFileSync(targetFile, `${rawBlockContent}\n`, { mode: 0o644 });
       recordAction(targetFile, 'created');
     }
   }
@@ -1147,13 +1169,13 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
       const opencodeSkillsDest = path.join(opDir, 'skills');
       copyDirectoryRecursiveWithBak(skillsSrc, opencodeSkillsDest);
 
-      const opencodeAgentsMd = path.join(opDir, 'AGENTS.md');
+      const opencodeAgentsMd = resolveCaseInsensitiveMdPath(opDir, 'AGENTS.md');
       upsertMarkdownWithBak(opencodeAgentsMd);
     }
   }
 
-  // 3. Claude Code: <resolvedHome>/.claude exists or preferredTool === 'claude-code' | 'claude'
-  const claudeDir = path.join(resolvedHome, '.claude');
+  // 3. Claude Code: <claudeDir> exists or preferredTool === 'claude-code' | 'claude'
+  const claudeDir = osPaths.claudeDir;
   const shouldTouchClaude =
     fs.existsSync(claudeDir) ||
     normalizedPreferred === 'claude-code' ||
@@ -1295,7 +1317,7 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
     const claudeSkillsDest = path.join(claudeDir, 'skills');
     copyDirectoryRecursiveWithBak(skillsSrc, claudeSkillsDest);
 
-    const claudeMdPath = path.join(claudeDir, 'CLAUDE.md');
+    const claudeMdPath = resolveCaseInsensitiveMdPath(claudeDir, 'CLAUDE.md');
     upsertMarkdownWithBak(claudeMdPath);
   }
 
@@ -1325,7 +1347,7 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
     fs.existsSync(codexDir) || normalizedPreferred === 'codex';
 
   if (shouldTouchCodex) {
-    const codexAgentsMd = path.join(codexDir, 'AGENTS.md');
+    const codexAgentsMd = resolveCaseInsensitiveMdPath(codexDir, 'AGENTS.md');
     upsertMarkdownWithBak(codexAgentsMd);
 
     const skillsSrc = path.join(PACKAGE_ROOT, 'skills');
@@ -1351,18 +1373,27 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
     normalizedPreferred === 'gemini-cli';
 
   if (shouldTouchGemini) {
-    const geminiMd = path.join(geminiDir, 'GEMINI.md');
+    const geminiMd = resolveCaseInsensitiveMdPath(geminiDir, 'GEMINI.md');
     upsertMarkdownWithBak(geminiMd);
   }
 
-  // 8. Amp: <xdgConfig>/amp/AGENTS.md
-  const ampDir = path.join(xdgConfig, 'amp');
-  const shouldTouchAmp =
-    fs.existsSync(ampDir) || normalizedPreferred === 'amp';
+  // 8. Amp: <xdgConfig>/amp/AGENTS.md and win32 <appData>/amp/AGENTS.md
+  const ampDirs = [path.join(xdgConfig, 'amp')];
+  if (isWin) {
+    const winAmpDir = path.join(appData, 'amp');
+    if (!ampDirs.includes(winAmpDir)) {
+      ampDirs.push(winAmpDir);
+    }
+  }
 
-  if (shouldTouchAmp) {
-    const ampAgentsMd = path.join(ampDir, 'AGENTS.md');
-    upsertMarkdownWithBak(ampAgentsMd);
+  for (const aDir of ampDirs) {
+    const shouldTouchAmp =
+      fs.existsSync(aDir) || (aDir === ampDirs[0] && normalizedPreferred === 'amp');
+
+    if (shouldTouchAmp) {
+      const ampAgentsMd = resolveCaseInsensitiveMdPath(aDir, 'AGENTS.md');
+      upsertMarkdownWithBak(ampAgentsMd);
+    }
   }
 
   // 9. Kiro: <resolvedHome>/.kiro/steering/memoreal.md
@@ -1385,8 +1416,29 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
     upsertMarkdownWithBak(aiderConventions);
   }
 
-  // 11. Project instructions: .github/copilot-instructions.md, .clinerules, .roorules
+  // 11. Project instructions: CLAUDE.md, .claude/CLAUDE.md, AGENTS.md, .github/copilot-instructions.md, .clinerules, .roorules
   if (projectDir) {
+    // Project-level CLAUDE.md (or case-insensitive claude.md) if existing
+    const projClaudeMd = resolveCaseInsensitiveMdPath(projectDir, 'CLAUDE.md');
+    if (fs.existsSync(projClaudeMd)) {
+      upsertMarkdownWithBak(projClaudeMd);
+    }
+
+    // Project-level .claude/CLAUDE.md (or claude.md) if existing
+    const projDotClaudeDir = path.join(projectDir, '.claude');
+    if (fs.existsSync(projDotClaudeDir)) {
+      const projDotClaudeMd = resolveCaseInsensitiveMdPath(projDotClaudeDir, 'CLAUDE.md');
+      if (fs.existsSync(projDotClaudeMd)) {
+        upsertMarkdownWithBak(projDotClaudeMd);
+      }
+    }
+
+    // Project-level AGENTS.md (or case-insensitive agents.md) if existing
+    const projAgentsMd = resolveCaseInsensitiveMdPath(projectDir, 'AGENTS.md');
+    if (fs.existsSync(projAgentsMd)) {
+      upsertMarkdownWithBak(projAgentsMd);
+    }
+
     const githubDir = path.join(projectDir, '.github');
     const copilotMd = path.join(githubDir, 'copilot-instructions.md');
     if (

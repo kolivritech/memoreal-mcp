@@ -12,6 +12,7 @@ import {
   sanitizeApiKey,
   resolveHomeDir,
   resolveOsPaths,
+  resolveCaseInsensitiveMdPath,
   HARNESS_REGISTRY,
   normalizeApiUrl,
   parseConfigEnv,
@@ -421,6 +422,7 @@ describe('config-store', () => {
       assert.equal(paths.platform, 'linux');
       assert.equal(paths.xdgConfig, '/home/alice/.custom-config');
       assert.equal(paths.codexDir, '/home/alice/.codex');
+      assert.equal(paths.claudeDir, '/home/alice/.claude');
       assert.equal(
         paths.vscodeUserDir,
         path.join('/home/alice/.custom-config', 'Code', 'User')
@@ -481,11 +483,12 @@ describe('config-store', () => {
       const paths = resolveOsPaths({
         homeDir: '/Users/alice',
         platform: 'darwin',
-        env: {},
+        env: { CLAUDE_CONFIG_DIR: '/Users/alice/.custom-claude' },
       });
       assert.equal(paths.home, '/Users/alice');
       assert.equal(paths.platform, 'darwin');
       assert.equal(paths.xdgConfig, '/Users/alice/.config');
+      assert.equal(paths.claudeDir, '/Users/alice/.custom-claude');
       assert.equal(
         paths.vscodeUserDir,
         '/Users/alice/Library/Application Support/Code/User'
@@ -499,6 +502,25 @@ describe('config-store', () => {
           '/Users/alice/Library/Application Support/Claude/claude_desktop_config.json'
         )
       );
+    });
+  });
+
+  describe('resolveCaseInsensitiveMdPath', () => {
+    it('returns existing lowercase or mixed-case filename if present in directory', () => {
+      const testDir = path.join(tmpDir, 'case-test');
+      fs.mkdirSync(testDir, { recursive: true });
+      fs.writeFileSync(path.join(testDir, 'claude.md'), '# Existing lowercase claude');
+      fs.writeFileSync(path.join(testDir, 'agents.md'), '# Existing lowercase agents');
+
+      const resolvedClaude = resolveCaseInsensitiveMdPath(testDir, 'CLAUDE.md');
+      assert.equal(resolvedClaude, path.join(testDir, 'claude.md'));
+
+      const resolvedAgents = resolveCaseInsensitiveMdPath(testDir, 'AGENTS.md');
+      assert.equal(resolvedAgents, path.join(testDir, 'agents.md'));
+
+      // If absent, returns default name
+      const resolvedMissing = resolveCaseInsensitiveMdPath(testDir, 'README.md');
+      assert.equal(resolvedMissing, path.join(testDir, 'README.md'));
     });
   });
 
@@ -1312,6 +1334,103 @@ describe('config-store', () => {
       assert.match(fs.readFileSync(clineRulesPath, 'utf8'), /<!-- memoreal:start -->/);
       assert.ok(fs.existsSync(rooRulesPath + '.bak'));
       assert.match(fs.readFileSync(rooRulesPath, 'utf8'), /<!-- memoreal:start -->/);
+    });
+
+    it('provisions Claude Code assets in custom CLAUDE_CONFIG_DIR when specified', () => {
+      const customClaudeDir = path.join(tmpDir, 'custom-claude-config');
+      fs.mkdirSync(customClaudeDir, { recursive: true });
+
+      const env = { CLAUDE_CONFIG_DIR: customClaudeDir };
+      provisionMemorealAgentAssets({ homeDir: tmpDir, env });
+
+      assert.ok(fs.existsSync(path.join(customClaudeDir, 'settings.json')));
+      assert.ok(fs.existsSync(path.join(customClaudeDir, 'skills', 'memoreal-connect', 'SKILL.md')));
+      assert.ok(fs.existsSync(path.join(customClaudeDir, 'CLAUDE.md')));
+      assert.equal(fs.existsSync(path.join(tmpDir, '.claude')), false);
+    });
+
+    it('updates lowercase claude.md and agents.md in-place without creating duplicate uppercase files', () => {
+      const claudeDir = path.join(tmpDir, '.claude');
+      const codexDir = path.join(tmpDir, '.codex');
+      fs.mkdirSync(claudeDir, { recursive: true });
+      fs.mkdirSync(codexDir, { recursive: true });
+
+      const lowerClaudePath = path.join(claudeDir, 'claude.md');
+      const lowerAgentsPath = path.join(codexDir, 'agents.md');
+      fs.writeFileSync(lowerClaudePath, '# Existing lowercase claude instructions\n');
+      fs.writeFileSync(lowerAgentsPath, '# Existing lowercase agents instructions\n');
+
+      provisionMemorealAgentAssets({ homeDir: tmpDir });
+
+      // In-place update of lowercase files
+      assert.ok(fs.existsSync(lowerClaudePath + '.bak'));
+      assert.match(fs.readFileSync(lowerClaudePath, 'utf8'), /<!-- memoreal:start -->/);
+      assert.ok(fs.existsSync(lowerAgentsPath + '.bak'));
+      assert.match(fs.readFileSync(lowerAgentsPath, 'utf8'), /<!-- memoreal:start -->/);
+
+      // On case-sensitive filesystems, verify no duplicate uppercase file was created
+      const claudeEntries = fs.readdirSync(claudeDir);
+      const mdClaudeFiles = claudeEntries.filter((f) => f.toLowerCase() === 'claude.md');
+      assert.equal(mdClaudeFiles.length, 1, 'Must only have 1 claude.md file');
+      assert.equal(mdClaudeFiles[0], 'claude.md');
+
+      const codexEntries = fs.readdirSync(codexDir);
+      const mdAgentsFiles = codexEntries.filter((f) => f.toLowerCase() === 'agents.md');
+      assert.equal(mdAgentsFiles.length, 1, 'Must only have 1 agents.md file');
+      assert.equal(mdAgentsFiles[0], 'agents.md');
+    });
+
+    it('preserves Windows CRLF (\\r\\n) line endings when upserting markdown', () => {
+      const codexDir = path.join(tmpDir, '.codex');
+      fs.mkdirSync(codexDir, { recursive: true });
+      const crlfAgentsPath = path.join(codexDir, 'AGENTS.md');
+
+      // Pre-seed file with CRLF line endings
+      const initialCrlfContent = '# Windows Agents\r\n\r\nSome instructions\r\n';
+      fs.writeFileSync(crlfAgentsPath, initialCrlfContent);
+
+      provisionMemorealAgentAssets({ homeDir: tmpDir });
+
+      const updated = fs.readFileSync(crlfAgentsPath, 'utf8');
+      assert.ok(updated.includes('\r\n'), 'Must contain CRLF line endings');
+      // Verify no bare \n (every \n must be preceded by \r)
+      const bareLfMatch = updated.match(/[^\r]\n/);
+      assert.equal(bareLfMatch, null, 'Must not contain any bare LF line endings');
+      assert.match(updated, /<!-- memoreal:start -->/);
+    });
+
+    it('upserts existing project-level CLAUDE.md, .claude/CLAUDE.md, and AGENTS.md with .bak backup without dirtying clean projects', () => {
+      const projectDir = path.join(tmpDir, 'existing-project');
+      fs.mkdirSync(projectDir, { recursive: true });
+      fs.mkdirSync(path.join(projectDir, '.claude'), { recursive: true });
+
+      const rootClaude = path.join(projectDir, 'CLAUDE.md');
+      const dotClaude = path.join(projectDir, '.claude', 'CLAUDE.md');
+      const rootAgents = path.join(projectDir, 'AGENTS.md');
+
+      fs.writeFileSync(rootClaude, '# Root Claude instructions\n');
+      fs.writeFileSync(dotClaude, '# Dot Claude instructions\n');
+      fs.writeFileSync(rootAgents, '# Root Agents instructions\n');
+
+      provisionMemorealAgentAssets({ homeDir: tmpDir, projectDir });
+
+      assert.ok(fs.existsSync(rootClaude + '.bak'));
+      assert.match(fs.readFileSync(rootClaude, 'utf8'), /<!-- memoreal:start -->/);
+
+      assert.ok(fs.existsSync(dotClaude + '.bak'));
+      assert.match(fs.readFileSync(dotClaude, 'utf8'), /<!-- memoreal:start -->/);
+
+      assert.ok(fs.existsSync(rootAgents + '.bak'));
+      assert.match(fs.readFileSync(rootAgents, 'utf8'), /<!-- memoreal:start -->/);
+
+      // Clean project with none of those files: should NOT create them
+      const cleanProjectDir = path.join(tmpDir, 'empty-clean-project');
+      fs.mkdirSync(cleanProjectDir, { recursive: true });
+
+      provisionMemorealAgentAssets({ homeDir: tmpDir, projectDir: cleanProjectDir });
+      assert.equal(fs.existsSync(path.join(cleanProjectDir, 'CLAUDE.md')), false);
+      assert.equal(fs.existsSync(path.join(cleanProjectDir, 'AGENTS.md')), false);
+      assert.equal(fs.existsSync(path.join(cleanProjectDir, '.claude')), false);
     });
 
     it('never crashes when optional dirs are absent', () => {
