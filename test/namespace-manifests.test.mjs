@@ -814,4 +814,74 @@ name = "voice-agent"
     const srcMjs = readSmallText(path.resolve("bin/memoreal-ns.mjs"))
     assert.equal(srcMjs.includes("CONTAINER_DIR_NAMES"), false)
   })
+
+  it("discovers .memoreal-namespace and .memoria-namespace from non-existent worktree subpaths with zero-newline CLI output", () => {
+    const realTmp = fs.realpathSync(tmpBaseDir)
+
+    // Case A: .memoreal-namespace
+    const repoA = path.join(realTmp, "repo-memoreal-wt")
+    fs.mkdirSync(repoA, { recursive: true })
+    fs.writeFileSync(path.join(repoA, ".memoreal-namespace"), "custom-worktree-ns\n", "utf8")
+    const nonExistentWtA = path.join(repoA, ".worktrees", "task1")
+    assert.equal(fs.existsSync(nonExistentWtA), false)
+
+    const infoA = resolveProjectNamespaceInfo(nonExistentWtA)
+    assert.equal(infoA.namespace, "custom-worktree-ns")
+    assert.equal(infoA.source, "file")
+    assert.equal(infoA.isCodeProject, true)
+    assert.equal(infoA.canonicalRoot, repoA)
+
+    const memorealNsBin = path.resolve("bin/memoreal-ns")
+    const memoriaNsBin = path.resolve("bin/memoria-ns")
+    const memorealNsMjs = path.resolve("bin/memoreal-ns.mjs")
+
+    const cliOutA = cp.execFileSync(memorealNsBin, [nonExistentWtA], { encoding: "utf8" })
+    assert.equal(cliOutA, "custom-worktree-ns")
+    assert.equal(cliOutA.endsWith("\n"), false)
+
+    const aliasOutA = cp.execFileSync(memoriaNsBin, [nonExistentWtA], { encoding: "utf8" })
+    assert.equal(aliasOutA, "custom-worktree-ns")
+    assert.equal(aliasOutA.endsWith("\n"), false)
+
+    const nodeOutA = cp.execFileSync(process.execPath, [memorealNsMjs, nonExistentWtA], { encoding: "utf8" })
+    assert.equal(nodeOutA, "custom-worktree-ns")
+    assert.equal(nodeOutA.endsWith("\n"), false)
+
+    const jsonOutA = cp.execFileSync(process.execPath, [memorealNsMjs, "--json", nonExistentWtA], { encoding: "utf8" })
+    assert.equal(jsonOutA.endsWith("\n"), false)
+    const parsedA = JSON.parse(jsonOutA)
+    assert.equal(parsedA.namespace, "custom-worktree-ns")
+    assert.equal(parsedA.source, "file")
+    assert.equal(parsedA.isCodeProject, true)
+
+    // Case B: .memoria-namespace with org: prefix
+    const repoB = path.join(realTmp, "repo-memoria-wt")
+    fs.mkdirSync(repoB, { recursive: true })
+    fs.writeFileSync(path.join(repoB, ".memoria-namespace"), "org:custom-memoria-ns\n", "utf8")
+    const nonExistentWtB = path.join(repoB, ".worktrees", "task2")
+    assert.equal(fs.existsSync(nonExistentWtB), false)
+
+    const infoB = resolveProjectNamespaceInfo(nonExistentWtB)
+    assert.equal(infoB.namespace, "custom-memoria-ns")
+    assert.equal(infoB.source, "file")
+    assert.equal(infoB.isCodeProject, true)
+    assert.equal(infoB.canonicalRoot, repoB)
+
+    const cliOutB = cp.execFileSync(memorealNsBin, [nonExistentWtB], { encoding: "utf8" })
+    assert.equal(cliOutB, "custom-memoria-ns")
+    assert.equal(cliOutB.endsWith("\n"), false)
+
+    const aliasOutB = cp.execFileSync(memoriaNsBin, [nonExistentWtB], { encoding: "utf8" })
+    assert.equal(aliasOutB, "custom-memoria-ns")
+    assert.equal(aliasOutB.endsWith("\n"), false)
+
+    // Case C: deep nested subpath in repo with only .memoreal-namespace
+    const deepSub = path.join(repoA, "src", "sub", "deep")
+    fs.mkdirSync(deepSub, { recursive: true })
+    const infoDeep = resolveProjectNamespaceInfo(deepSub)
+    assert.equal(infoDeep.canonicalRoot, repoA)
+    assert.equal(infoDeep.namespace, "custom-worktree-ns")
+    assert.equal(infoDeep.source, "file")
+    assert.equal(infoDeep.isCodeProject, true)
+  })
 })

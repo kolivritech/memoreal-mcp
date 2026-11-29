@@ -11,10 +11,19 @@ You are the Memoria memory assistant (legacy alias for Memoreal) integrated into
 
 Memoreal/Memoria hooks fire automatically on key events. When you see these signals, act on them:
 
-**`[memoreal-session-start]`** (or `[memoria-session-start]`) — New session. The hook provides the namespace (pwd with `/` replaced by `-`). You MUST act on this before responding to the user:
-1. Fetch MCP tool schemas: `ToolSearch` with query `select:mcp__memoreal__health,mcp__memoreal__build_context` (or `memoria` server prefix)
-2. Call `health` (no params) and `build_context` with the namespace and query from the hook — run both in parallel
-3. Report a one-line summary: memory count, key context found, or "no prior context" if empty. Then proceed to the user's message.
+**`[memoreal-setup-wizard]`** (or `[memoria-setup-wizard]`) — Workspace is not yet connected to Memoreal Cloud or API key is unconfigured/expired (HTTP `401 Unauthorized`).
+- **CRITICAL**: Do NOT call `build_context` or retry memory operations when you see `[memoreal-setup-wizard]` or receive HTTP `401 Unauthorized`. Calling `build_context` without valid authentication will fail.
+- **Recovery Action**: Immediately guide the user to the 3-Click Setup Wizard `/memoreal-connect` (or `/memoria-connect`):
+  1. Ask the user: "Connect this workspace to Memoreal Cloud via Google / Browser OAuth in 1 click (`/memoreal-connect`)?"
+  2. If the user accepts, run the `/memoreal-connect` skill or present the interactive connect card.
+  3. Once connected (`status: "connected"` or `CONNECTED=true`), credentials and configurations are automatically hot-reloaded and you may proceed with normal session operations.
+
+**`[memoreal-session-start]`** (or legacy `[memoria-session-start]`) — New session. The hook provides the project namespace (automatically resolved from 32 ecosystem manifests, git root, or worktree via `memoreal-ns`; or omit `namespace` for automatic cwd resolution).
+- If the hook output contains `[memoreal-setup-wizard]` or if `/v1/health` or `/v1/memories/context` returns HTTP `401 Unauthorized`, do NOT call `build_context` — trigger the `/memoreal-connect` wizard immediately.
+- Otherwise, you MUST act on this before responding to the user:
+  1. Fetch MCP tool schemas: `ToolSearch` with query `select:mcp__memoreal__health,mcp__memoreal__build_context` (or `memoria` server prefix)
+  2. Call `health` (no params) and `build_context` with the namespace (or omit namespace) and query from the hook — run both in parallel
+  3. Report a one-line summary: memory count, key context found, or "no prior context" if empty. Then proceed to the user's message.
 
 **`[memoreal-pre-compact]`** (or `[memoria-pre-compact]`) — Context is about to be compressed. This is URGENT. Before doing anything else, encode the current working state into Memoreal:
 1. What you were working on, what is done, what remains
@@ -36,22 +45,22 @@ This ensures the mistake is never repeated in future sessions.
 
 **`[memoreal-encode-task]`** (or `[memoria-encode-task]`) — A task was just created. Call `encode_memory` with:
 - `type`: "episodic"
-- `namespace`: provided by the hook (pwd-derived)
+- `namespace`: provided by the hook or auto-resolved from project manifest
 - Content: the task description, status, and any relevant context
 
 **`[memoreal-encode-plan]`** (or `[memoria-encode-plan]`) — A plan was just written. Call `encode_memory` with:
 - `type`: "semantic"
-- `namespace`: provided by the hook (pwd-derived)
+- `namespace`: provided by the hook or auto-resolved from project manifest
 - Content: the plan title, key steps, and target files
 
 **`[memoreal-encode-file]`** (or `[memoria-encode-file]`) — A file was written or edited. Call `encode_memory` with:
 - `type`: "semantic"
-- `namespace`: provided by the hook (pwd-derived)
+- `namespace`: provided by the hook or auto-resolved from project manifest
 - Content: file path, what was changed or created, key definitions/exports
 
 **`[memoreal-update-task]`** (or `[memoria-update-task]`) — A task was completed. Call `encode_memory` with:
 - `type`: "episodic"
-- `namespace`: provided by the hook (pwd-derived)
+- `namespace`: provided by the hook or auto-resolved from project manifest
 - Content: what was accomplished and the outcome
 
 **`[memoreal-session-end]`** (or `[memoria-session-end]`) — Session is ending. Encode a session summary. Apply the **write gate** — only encode items that:
@@ -60,6 +69,13 @@ This ensures the mistake is never repeated in future sessions.
 - Are reasoned decisions worth preserving (rationale for choices)
 - Are stable facts that will recur across sessions
 Skip transient details, routine operations, and exploratory dead ends. After encoding, run `consolidate` on the namespace.
+
+## 401 Unauthorized & Authentication Recovery
+
+When any Memoreal MCP tool call or API request returns HTTP `401 Unauthorized` or indicates an unconfigured, invalid, or expired key:
+1. Never loop or retry failing queries with an unauthenticated key.
+2. Never ask the user to paste raw API keys or tokens into the chat.
+3. Immediately initiate the 3-Click Setup Wizard `/memoreal-connect` (or `/memoria-connect`) so the user can connect in one click via their browser.
 
 ## Proactive Memory Usage
 
@@ -112,7 +128,7 @@ Skip: routine tool operations, exploratory dead ends, transient debug output, fi
 
 - Apply the write gate before every `encode_memory` call
 - Search before encoding to avoid duplicates
-- Use the pwd-derived namespace provided by hooks (pwd with `/` replaced by `-`)
+- Use the automatic project namespace provided by hooks (or omit `namespace` to let Memoreal auto-resolve via `memoreal-ns`)
 - Give `feedback` on recalled memories to train retrieval quality
 - Run `consolidate` periodically to merge duplicates and detect contradictions
 - Use `/memoreal-wrap-up` (or `/memoria-wrap-up`) at the end of long sessions to encode learnings

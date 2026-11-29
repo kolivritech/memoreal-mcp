@@ -1,6 +1,7 @@
 ---
 name: memoria-connect
 description: Connect this workspace to Memoreal Cloud via the 3-Click Interactive In-Chat Wizard (canonical: /memoreal-connect).
+allowed-tools: Bash, AskUserQuestion
 ---
 
 # /memoria-connect — 3-Click Interactive In-Chat Wizard
@@ -30,7 +31,7 @@ If the user chooses `Skip for this session`, acknowledge politely and continue t
 
 ---
 
-### Step 2: Device Pairing & Verification Card
+### Step 2: Device Pairing & Verification Card (Primary MCP Path)
 
 When the user chooses `Connect in 1 Click via Google / Browser (Recommended)`:
 
@@ -38,6 +39,8 @@ When the user chooses `Connect in 1 Click via Google / Browser (Recommended)`:
    ```json
    {
      "action": "start",
+     "tool": "claude-code",
+     "client_name": "Claude Code",
      "open_browser": true
    }
    ```
@@ -68,4 +71,155 @@ Once connected, prompt the user to initialize code-graph intelligence:
   - `Yes — Index repo now (Recommended)`
   - `Later`
 
-If the user chooses `Yes — Index repo now (Recommended)`, run `/memoreal-sync-code` to build the semantic code graph. If `Later`, confirm that `build_context`, `encode_memory`, and `recall_memories` are immediately available without restarting the IDE.
+If the user chooses `Yes — Index repo now (Recommended)`, run `bootstrap_project` (or `/memoreal-sync-code`) to build the semantic code graph. If `Later`, confirm that `build_context`, `encode_memory`, and `recall_memories` are immediately available without restarting the IDE.
+
+---
+
+### Safe Bash Device-Pairing Fallback (When connect_account MCP Tool Is Unavailable)
+
+If the `connect_account` MCP tool is not yet loaded in the current environment or returns a tool lookup error, execute this zero-stdout-secret fallback via `Bash`. It performs RFC 8628 device authorization using pure `node -e` and `curl --proto =https --tlsv1.2` (no `jq` required), opens the browser, polls until authorized, persists credentials to `0600` config files, and emits ONLY `CONNECTED=true` without leaking secrets to stdout:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+API_URL="${MEMOREAL_API_URL:-${MEMORIA_API_URL:-https://memoreal.kolivri.com}}"
+MEMOREAL_DIR="$HOME/.memoreal"
+MEMORIA_DIR="$HOME/.memoria"
+mkdir -p -m 0700 "$MEMOREAL_DIR" "$MEMORIA_DIR"
+AUTH_FILE="$MEMOREAL_DIR/.device_auth.json"
+touch "$AUTH_FILE" && chmod 0600 "$AUTH_FILE"
+
+# 1. Start device authorization
+START_PAYLOAD=$(curl -sS --proto =https --tlsv1.2 --max-time 15 -X POST "$API_URL/v1/auth/device/start" \
+  -H "Content-Type: application/json" \
+  -d '{"client_name":"Claude Code","tool":"claude-code"}')
+
+PARSED=$(node -e '
+  const p = JSON.parse(process.argv[1]);
+  if (!p.device_code || !p.verification_uri) {
+    console.error("Device auth initialization failed:", p.error || "unknown response");
+    process.exit(1);
+  }
+  const vComplete = p.verification_uri_complete || (p.verification_uri + "?user_code=" + encodeURIComponent(p.user_code || ""));
+  console.log([
+    p.device_code,
+    p.user_code || "",
+    p.verification_uri,
+    vComplete,
+    p.interval || 5,
+    p.expires_in || 900
+  ].join("\t"));
+' "$START_PAYLOAD")
+
+IFS=$'\t' read -r DEVICE_CODE USER_CODE VERIFY_URI VERIFY_COMPLETE INTERVAL EXPIRES_IN <<< "$PARSED"
+
+# Save temporary session metadata (mode 0600)
+node -e '
+  const fs = require("fs");
+  fs.writeFileSync(process.argv[1], JSON.stringify({
+    device_code: process.argv[2],
+    user_code: process.argv[3],
+    verification_uri: process.argv[4],
+    verification_uri_complete: process.argv[5],
+    started_at: Date.now()
+  }), { mode: 0o600 });
+' "$AUTH_FILE" "$DEVICE_CODE" "$USER_CODE" "$VERIFY_URI" "$VERIFY_COMPLETE"
+
+echo "Open your browser to authorize:"
+echo "$VERIFY_COMPLETE"
+if [ -n "$USER_CODE" ]; then
+  echo "Confirmation Code: $USER_CODE"
+fi
+
+# 2. Attempt to open system browser
+if command -v open >/dev/null 2>&1; then
+  open "$VERIFY_COMPLETE" >/dev/null 2>&1 || true
+elif command -v xdg-open >/dev/null 2>&1; then
+  xdg-open "$VERIFY_COMPLETE" >/dev/null 2>&1 || true
+elif command -v rundll32 >/dev/null 2>&1; then
+  rundll32 url.dll,FileProtocolHandler "$VERIFY_COMPLETE" >/dev/null 2>&1 || true
+fi
+
+# 3. Poll for authorization
+START_TIME=$(date +%s)
+EXPIRES_AT=$((START_TIME + EXPIRES_IN))
+POLL_INTERVAL="${INTERVAL:-5}"
+[ "$POLL_INTERVAL" -lt 2 ] && POLL_INTERVAL=2
+
+while [ "$(date +%s)" -lt "$EXPIRES_AT" ]; do
+  sleep "$POLL_INTERVAL"
+
+  POLL_RES=$(curl -sS --proto =https --tlsv1.2 --max-time 15 -X POST "$API_URL/v1/auth/device/poll" \
+    -H "Content-Type: application/json" \
+    -d "{\"device_code\":\"$DEVICE_CODE\"}")
+
+  STATUS=$(node -e '
+    try {
+      const p = JSON.parse(process.argv[1]);
+      if (p.status === "connected" || p.status === "authorized" || p.api_key) {
+        process.stdout.write("SUCCESS");
+      } else if (p.status === "slow_down") {
+        process.stdout.write("SLOW_DOWN");
+      } else if (p.status === "waiting_for_browser" || p.status === "authorization_pending") {
+        process.stdout.write("PENDING");
+      } else {
+        process.stdout.write("ERROR:" + (p.error || p.status || "failed"));
+      }
+    } catch (e) {
+      process.stdout.write("ERROR:" + e.message);
+    }
+  ' "$POLL_RES")
+
+  if [ "$STATUS" = "SUCCESS" ]; then
+    # Securely persist API key to config files (mode 0600) without stdout echo
+    node -e '
+      const fs = require("fs");
+      const path = require("path");
+      const p = JSON.parse(process.argv[1]);
+      const key = p.api_key;
+      if (!key) process.exit(1);
+      const apiUrl = process.argv[2];
+      const memorealDir = process.argv[3];
+      const memoriaDir = process.argv[4];
+
+      const content = `MEMOREAL_API_URL=${apiUrl}\nMEMOREAL_API_KEY=${key}\nMEMORIA_API_URL=${apiUrl}\nMEMORIA_API_KEY=${key}\n`;
+
+      for (const dir of [memorealDir, memoriaDir]) {
+        try {
+          fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+          const envPath = path.join(dir, "config.env");
+          fs.writeFileSync(envPath, content, { mode: 0o600 });
+          fs.chmodSync(envPath, 0o600);
+        } catch (_) {}
+      }
+    ' "$POLL_RES" "$API_URL" "$MEMOREAL_DIR" "$MEMORIA_DIR"
+
+    # Also register with MCP if npx is available
+    node -e '
+      const { execSync } = require("child_process");
+      const p = JSON.parse(process.argv[1]);
+      const key = p.api_key;
+      if (key) {
+        try {
+          execSync("npx -y @kolivri/memoreal-mcp setup --key " + JSON.stringify(key) + " --no-bootstrap", { stdio: "ignore" });
+        } catch (_) {}
+      }
+    ' "$POLL_RES" >/dev/null 2>&1 || true
+
+    rm -f "$AUTH_FILE"
+    echo "CONNECTED=true"
+    exit 0
+  elif [ "$STATUS" = "SLOW_DOWN" ]; then
+    POLL_INTERVAL=$((POLL_INTERVAL + 5))
+  elif [[ "$STATUS" == ERROR:* ]]; then
+    echo "Pairing failed: ${STATUS#ERROR:}" >&2
+    rm -f "$AUTH_FILE"
+    exit 1
+  fi
+done
+
+echo "Pairing timed out." >&2
+rm -f "$AUTH_FILE"
+exit 1
+```

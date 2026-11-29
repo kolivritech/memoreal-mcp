@@ -4,19 +4,58 @@
 # so worktrees (and submodule worktrees nested under them) share the parent project's namespace.
 # Usage: NS=$(memoreal-ns)
 DIR="$(dirname "$0")"
-if { [ -z "$1" ] || [ -d "$1" ] || [ "$1" = "--json" ]; } && command -v node >/dev/null 2>&1 && [ -f "$DIR/memoreal-ns.mjs" ]; then
+RAW_TARGET="${1:-$PWD}"
+if [ "$RAW_TARGET" = "--json" ]; then
+    RAW_TARGET="${2:-$PWD}"
+fi
+CHECK_P=$(printf '%s' "$RAW_TARGET" | tr '\\' '/')
+case "$CHECK_P" in
+    */.worktrees/*) CHECK_P="${CHECK_P%%/.worktrees/*}" ;;
+    */.worktrees) CHECK_P="${CHECK_P%%/.worktrees}" ;;
+    */.claude/worktrees/*) CHECK_P="${CHECK_P%%/.claude/worktrees/*}" ;;
+    */.claude/worktrees) CHECK_P="${CHECK_P%%/.claude/worktrees}" ;;
+    */.opencode/worktrees/*) CHECK_P="${CHECK_P%%/.opencode/worktrees/*}" ;;
+    */.opencode/worktrees) CHECK_P="${CHECK_P%%/.opencode/worktrees}" ;;
+    */.codex/worktrees/*) CHECK_P="${CHECK_P%%/.codex/worktrees/*}" ;;
+    */.codex/worktrees) CHECK_P="${CHECK_P%%/.codex/worktrees}" ;;
+    */.cursor/worktrees/*) CHECK_P="${CHECK_P%%/.cursor/worktrees/*}" ;;
+    */.cursor/worktrees) CHECK_P="${CHECK_P%%/.cursor/worktrees}" ;;
+    */.local/share/opencode/worktree/*/*) CHECK_P="${CHECK_P%%/.local/share/opencode/worktree/*}" ;;
+esac
+if { [ -z "$1" ] || [ -d "$1" ] || [ -d "$CHECK_P" ] || [ "$1" = "--json" ]; } && command -v node >/dev/null 2>&1 && [ -f "$DIR/memoreal-ns.mjs" ]; then
     exec node "$DIR/memoreal-ns.mjs" "$@"
 fi
 P=$(printf '%s' "${1:-$PWD}" | tr '\\' '/')
 case "$P" in
     */.worktrees/*) P="${P%%/.worktrees/*}" ;;
+    */.worktrees) P="${P%%/.worktrees}" ;;
     */.claude/worktrees/*) P="${P%%/.claude/worktrees/*}" ;;
+    */.claude/worktrees) P="${P%%/.claude/worktrees}" ;;
     */.opencode/worktrees/*) P="${P%%/.opencode/worktrees/*}" ;;
+    */.opencode/worktrees) P="${P%%/.opencode/worktrees}" ;;
     */.codex/worktrees/*) P="${P%%/.codex/worktrees/*}" ;;
+    */.codex/worktrees) P="${P%%/.codex/worktrees}" ;;
     */.cursor/worktrees/*) P="${P%%/.cursor/worktrees/*}" ;;
+    */.cursor/worktrees) P="${P%%/.cursor/worktrees}" ;;
     */.local/share/opencode/worktree/*/*) P="${P%%/.local/share/opencode/worktree/*}" ;;
 esac
 case "$P" in
     ?*/) P=$(printf '%s' "$P" | sed 's|/*$||') ;;
 esac
+if [ -f "$P/.memoreal-namespace" ]; then
+    FILE_NS=$(head -n 1 "$P/.memoreal-namespace" 2>/dev/null | tr -d '\r\n')
+    FILE_NS=$(printf '%s' "$FILE_NS" | sed -e 's|^[[:space:]]*||' -e 's|[[:space:]]*$||' -e 's|^org:||i')
+    if [ -n "$FILE_NS" ]; then
+        printf '%s' "$FILE_NS"
+        exit 0
+    fi
+fi
+if [ -f "$P/.memoria-namespace" ]; then
+    FILE_NS=$(head -n 1 "$P/.memoria-namespace" 2>/dev/null | tr -d '\r\n')
+    FILE_NS=$(printf '%s' "$FILE_NS" | sed -e 's|^[[:space:]]*||' -e 's|[[:space:]]*$||' -e 's|^org:||i')
+    if [ -n "$FILE_NS" ]; then
+        printf '%s' "$FILE_NS"
+        exit 0
+    fi
+fi
 printf '%s' "$P" | sed -e 's|^\([A-Za-z]\):/*|\1-|' -e 's|[:/]|-|g'

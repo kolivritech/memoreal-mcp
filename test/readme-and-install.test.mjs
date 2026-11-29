@@ -2,7 +2,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -181,5 +182,253 @@ describe('bin/memoreal-ns and bin/memoria-ns Namespace Resolvers', () => {
       encoding: 'utf-8',
     }).trim();
     assert.equal(outWin, 'C-Users-alice-app');
+  });
+});
+
+describe('Claude Code Plugin Manifest (.claude-plugin/plugin.json)', () => {
+  const pluginJsonPath = path.join(REPO_ROOT, '.claude-plugin', 'plugin.json');
+  const pkgJsonPath = path.join(REPO_ROOT, 'package.json');
+
+  it('exists and conforms to plugin manifest specification', () => {
+    assert.ok(fs.existsSync(pluginJsonPath), '.claude-plugin/plugin.json must exist');
+    const content = JSON.parse(fs.readFileSync(pluginJsonPath, 'utf-8'));
+    assert.equal(content.name, 'memoreal');
+    assert.equal(content.version, '1.1.0');
+    assert.ok(typeof content.description === 'string' && content.description.length > 20);
+    assert.equal(content.author?.name, 'Kolivri');
+    assert.equal(content.author?.url, 'https://memoreal.kolivri.com');
+  });
+
+  it('package.json files array includes .claude-plugin/', () => {
+    const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8'));
+    assert.ok(Array.isArray(pkg.files));
+    assert.ok(
+      pkg.files.includes('.claude-plugin/'),
+      'package.json#files must include .claude-plugin/'
+    );
+  });
+});
+
+describe('install.sh Execution & Security Isolation', () => {
+  const installShPath = path.join(REPO_ROOT, 'install.sh');
+
+  it('rejects non-HTTPS remote URLs with non-zero exit code', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-install-url-test-'));
+    try {
+      const result = spawnSync('bash', [installShPath], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          MEMOREAL_URL: 'http://insecure-remote.example.com/v1/mcp',
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /must use https:\/\//);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects API keys containing shell metacharacters', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-install-key-test-'));
+    try {
+      const maliciousKeys = [
+        'mem_dev_key; rm -rf /',
+        'key$(whoami)',
+        'key`id`',
+        'key with spaces',
+      ];
+      for (const badKey of maliciousKeys) {
+        const result = spawnSync('bash', [installShPath], {
+          env: {
+            ...process.env,
+            HOME: tmpHome,
+            MEMOREAL_KEY: badKey,
+            MEMOREAL_NONINTERACTIVE: '1',
+            MEMOREAL_SKIP_CLAUDE_CLI: '1',
+          },
+          encoding: 'utf-8',
+        });
+        assert.notEqual(result.status, 0, `Expected failure for key: ${badKey}`);
+        assert.match(result.stderr, /Error: Invalid MEMOREAL_KEY format/);
+      }
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('normalizes placeholder API keys to empty string without error', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-install-ph-test-'));
+    try {
+      const placeholders = [
+        'mem_dev_your_key_here',
+        'mem_dev_...',
+        '<your_api_key_here>',
+        'your_api_key_here',
+      ];
+      for (const ph of placeholders) {
+        const phHome = path.join(tmpHome, ph.replace(/[^A-Za-z0-9_-]/g, '_'));
+        fs.mkdirSync(phHome, { recursive: true });
+        const result = spawnSync('bash', [installShPath], {
+          env: {
+            ...process.env,
+            HOME: phHome,
+            MEMOREAL_KEY: ph,
+            MEMOREAL_NONINTERACTIVE: '1',
+            MEMOREAL_SKIP_CLAUDE_CLI: '1',
+          },
+          encoding: 'utf-8',
+        });
+        assert.equal(result.status, 0, `Failed on placeholder: ${ph}\nSTDERR: ${result.stderr}`);
+        const cfgPath = path.join(phHome, '.memoreal', 'config.env');
+        assert.ok(fs.existsSync(cfgPath));
+        const cfgContent = fs.readFileSync(cfgPath, 'utf-8');
+        assert.match(cfgContent, /MEMOREAL_API_KEY=""/);
+      }
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('executes in isolated HOME with XDG_CONFIG_HOME, provisions dual memoreal/memoria configs', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-install-isolated-'));
+    const tmpXdg = path.join(tmpHome, 'custom_xdg');
+    try {
+      const testKey = 'mem_dev_live_test_key_abc123';
+      const testUrl = 'https://memoreal.kolivri.com/v1/mcp';
+      const result = spawnSync('bash', [installShPath], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          XDG_CONFIG_HOME: tmpXdg,
+          MEMOREAL_KEY: testKey,
+          MEMOREAL_URL: testUrl,
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(result.status, 0, `install.sh failed:\n${result.stderr}`);
+
+      const memorealEnv = path.join(tmpHome, '.memoreal', 'config.env');
+      assert.ok(fs.existsSync(memorealEnv));
+      const stat = fs.statSync(memorealEnv);
+      assert.equal(stat.mode & 0o777, 0o600, 'config.env must be mode 0600');
+      const envText = fs.readFileSync(memorealEnv, 'utf-8');
+      assert.match(envText, new RegExp(`MEMOREAL_API_KEY="${testKey}"`));
+      assert.match(envText, new RegExp(`MEMORIA_API_KEY="${testKey}"`));
+
+      const memoriaEnv = path.join(tmpHome, '.memoria', 'config.env');
+      assert.ok(fs.existsSync(memoriaEnv));
+
+      const binDir = path.join(tmpHome, '.memoreal', 'bin');
+      assert.ok(fs.existsSync(path.join(binDir, 'memoreal-ns')));
+      assert.ok(fs.existsSync(path.join(binDir, 'memoria-ns')));
+      assert.ok(fs.existsSync(path.join(binDir, 'memoreal-ns.mjs')));
+      assert.ok(fs.existsSync(path.join(binDir, 'memoreal-ns.cmd')));
+      assert.ok(fs.existsSync(path.join(binDir, 'memoreal-hook.mjs')));
+
+      const opencodeBin = path.join(tmpXdg, 'opencode', 'bin', 'memoreal-ns.mjs');
+      assert.ok(fs.existsSync(opencodeBin), 'Must co-install opencode/bin/memoreal-ns.mjs');
+
+      const pluginsDir = path.join(tmpXdg, 'opencode', 'plugins');
+      assert.ok(fs.existsSync(path.join(pluginsDir, 'memoreal-hooks.js')));
+      assert.ok(fs.existsSync(path.join(pluginsDir, 'memoria-hooks.js')));
+
+      const opencodeJsonPath = path.join(tmpXdg, 'opencode', 'opencode.json');
+      assert.ok(fs.existsSync(opencodeJsonPath));
+      const opencodeJson = JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf-8'));
+      assert.ok(opencodeJson.mcp.memoreal);
+      assert.ok(opencodeJson.mcp.memoria);
+      assert.equal(opencodeJson.mcp.memoreal.url, testUrl);
+      assert.equal(opencodeJson.mcp.memoria.url, testUrl);
+      assert.equal(opencodeJson.mcp.memoreal.headers.Authorization, `Bearer ${testKey}`);
+      assert.equal(opencodeJson.mcp.memoria.headers.Authorization, `Bearer ${testKey}`);
+
+      const cursorJsonPath = path.join(tmpHome, '.cursor', 'mcp.json');
+      assert.ok(fs.existsSync(cursorJsonPath));
+      const cursorJson = JSON.parse(fs.readFileSync(cursorJsonPath, 'utf-8'));
+      assert.ok(cursorJson.mcpServers.memoreal);
+      assert.ok(cursorJson.mcpServers.memoria);
+      assert.equal(cursorJson.mcpServers.memoreal.url, testUrl);
+      assert.equal(cursorJson.mcpServers.memoria.url, testUrl);
+      assert.equal(cursorJson.mcpServers.memoreal.headers.Authorization, `Bearer ${testKey}`);
+      assert.equal(cursorJson.mcpServers.memoria.headers.Authorization, `Bearer ${testKey}`);
+
+      const continueMemoreal = path.join(tmpHome, '.continue', 'mcpServers', 'memoreal.json');
+      const continueMemoria = path.join(tmpHome, '.continue', 'mcpServers', 'memoria.json');
+      assert.ok(fs.existsSync(continueMemoreal));
+      assert.ok(fs.existsSync(continueMemoria));
+
+      const zedJsonPath = path.join(tmpHome, '.config', 'zed', 'settings.json');
+      assert.ok(fs.existsSync(zedJsonPath));
+      const zedJson = JSON.parse(fs.readFileSync(zedJsonPath, 'utf-8'));
+      assert.ok(zedJson.context_servers.memoreal);
+      assert.ok(zedJson.context_servers.memoria);
+
+      const updatedUrl = 'https://custom.memoreal.kolivri.com/v1/mcp';
+      const updatedKey = 'mem_dev_updated_key_xyz987';
+      const rerunResult = spawnSync('bash', [installShPath], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          XDG_CONFIG_HOME: tmpXdg,
+          MEMOREAL_KEY: updatedKey,
+          MEMOREAL_URL: updatedUrl,
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(rerunResult.status, 0);
+      const updatedEnv = fs.readFileSync(memorealEnv, 'utf-8');
+      assert.match(updatedEnv, new RegExp(`MEMOREAL_API_KEY="${updatedKey}"`));
+      assert.match(updatedEnv, new RegExp(`MEMOREAL_URL="${updatedUrl}"`));
+
+      const updatedOpencodeJson = JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf-8'));
+      assert.equal(updatedOpencodeJson.mcp.memoreal.url, updatedUrl);
+      assert.equal(updatedOpencodeJson.mcp.memoreal.headers.Authorization, `Bearer ${updatedKey}`);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('succeeds without jq installed using node fallback', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-install-nojq-'));
+    try {
+      const testKey = 'mem_dev_nojq_test_key_123';
+      const result = spawnSync('bash', [installShPath], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          MEMOREAL_KEY: testKey,
+          MEMOREAL_NO_JQ: '1',
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(result.status, 0, `Failed without jq:\n${result.stderr}`);
+      const opencodeJsonPath = path.join(tmpHome, '.config', 'opencode', 'opencode.json');
+      assert.ok(fs.existsSync(opencodeJsonPath));
+      const opencodeJson = JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf-8'));
+      assert.ok(opencodeJson.mcp.memoreal);
+      assert.ok(opencodeJson.mcp.memoria);
+      assert.equal(opencodeJson.mcp.memoreal.headers.Authorization, `Bearer ${testKey}`);
+      assert.equal(opencodeJson.mcp.memoria.headers.Authorization, `Bearer ${testKey}`);
+
+      const cursorJsonPath = path.join(tmpHome, '.cursor', 'mcp.json');
+      assert.ok(fs.existsSync(cursorJsonPath));
+      const cursorJson = JSON.parse(fs.readFileSync(cursorJsonPath, 'utf-8'));
+      assert.ok(cursorJson.mcpServers.memoreal);
+      assert.ok(cursorJson.mcpServers.memoria);
+      assert.equal(cursorJson.mcpServers.memoreal.headers.Authorization, `Bearer ${testKey}`);
+      assert.equal(cursorJson.mcpServers.memoria.headers.Authorization, `Bearer ${testKey}`);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
   });
 });

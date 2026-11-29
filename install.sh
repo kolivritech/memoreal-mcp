@@ -12,6 +12,21 @@ OPENCODE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 OPENCODE_JSON="$OPENCODE_DIR/opencode.json"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+is_placeholder_key() {
+  case "$1" in
+    ""|mem_dev_your_key_here*|mem_dev_...*|mem_dev_\<*\>|your_api_key*|\<*\>|YOUR_API_KEY*|TODO*|xxx*|XXX*|replace_with_your_key*)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+has_jq() {
+  [ "${MEMOREAL_NO_JQ:-0}" != "1" ] && [ "${MEMORIA_NO_JQ:-0}" != "1" ] && type jq >/dev/null 2>&1
+}
+
 # Preserve existing API key from ~/.memoreal/config.env or ~/.memoria/config.env
 EXISTING_API_KEY=""
 EXISTING_API_URL=""
@@ -19,6 +34,9 @@ for cfg in "$CONFIG_ENV" "$LEGACY_CONFIG_ENV"; do
   if [ -f "$cfg" ]; then
     if [ -z "$EXISTING_API_KEY" ]; then
       EXISTING_API_KEY="$(grep -E '^(MEMOREAL_API_KEY|MEMORIA_API_KEY|MEMOREAL_KEY|MEMORIA_KEY)=' "$cfg" 2>/dev/null | tail -n 1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)"
+      if is_placeholder_key "$EXISTING_API_KEY"; then
+        EXISTING_API_KEY=""
+      fi
     fi
     if [ -z "$EXISTING_API_URL" ]; then
       EXISTING_API_URL="$(grep -E '^(MEMOREAL_API_URL|MEMORIA_API_URL|MEMOREAL_URL|MEMORIA_URL)=' "$cfg" 2>/dev/null | tail -n 1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)"
@@ -32,9 +50,6 @@ DEFAULT_API_URL="${MEMOREAL_URL%/v1/mcp}"
 DEFAULT_API_URL="${DEFAULT_API_URL%/}"
 MEMOREAL_API_URL="${MEMOREAL_API_URL:-${MEMORIA_API_URL:-${EXISTING_API_URL:-$DEFAULT_API_URL}}}"
 MEMOREAL_API_KEY="${MEMOREAL_API_KEY:-${MEMORIA_API_KEY:-${MEMOREAL_KEY:-${MEMORIA_KEY:-$EXISTING_API_KEY}}}}"
-MEMORIA_URL="$MEMOREAL_URL"
-MEMORIA_API_URL="$MEMOREAL_API_URL"
-MEMORIA_API_KEY="$MEMOREAL_API_KEY"
 
 # Validate URLs (require HTTPS for all remote hosts; allow HTTP only on local loopback for tests)
 validate_url() {
@@ -51,10 +66,165 @@ if ! validate_url "$MEMOREAL_URL" || ! validate_url "$MEMOREAL_API_URL"; then
   exit 1
 fi
 
-if [ -n "$MEMOREAL_API_KEY" ] && ! printf '%s' "$MEMOREAL_API_KEY" | grep -Eq '^[A-Za-z0-9_.-]+$'; then
-  echo "Error: Invalid MEMOREAL_KEY format (only alphanumeric, '_', '.', '-' allowed)." >&2
-  exit 1
+if [ -n "$MEMOREAL_API_KEY" ]; then
+  if printf '%s' "$MEMOREAL_API_KEY" | grep -Eq '[;&|`$()]'; then
+    echo "Error: Invalid MEMOREAL_KEY format (only alphanumeric, '_', '.', '-' allowed)." >&2
+    exit 1
+  fi
+  if is_placeholder_key "$MEMOREAL_API_KEY"; then
+    MEMOREAL_API_KEY=""
+  fi
+  if [ -n "$MEMOREAL_API_KEY" ] && ! printf '%s' "$MEMOREAL_API_KEY" | grep -Eq '^[A-Za-z0-9_.-]+$'; then
+    echo "Error: Invalid MEMOREAL_KEY format (only alphanumeric, '_', '.', '-' allowed)." >&2
+    exit 1
+  fi
 fi
+
+# Interactive 3-Option TTY Setup Wizard
+if [ -t 0 ] && [ -t 1 ] && [ "${MEMOREAL_NONINTERACTIVE:-0}" != "1" ] && [ "${MEMORIA_NONINTERACTIVE:-0}" != "1" ] && [ -z "$MEMOREAL_API_KEY" ]; then
+  echo ""
+  echo "Memoreal Cloud Authentication"
+  echo "----------------------------"
+  echo "No API key configured. Choose an authentication method:"
+  echo "  1) Connect via browser (recommended — 1-click device pairing)"
+  echo "  2) Paste existing API key"
+  echo "  3) Skip for now (configure later with /memoreal-connect)"
+  echo ""
+  printf "Select [1-3] (default: 1): "
+  read -r AUTH_CHOICE || AUTH_CHOICE=""
+  AUTH_CHOICE="${AUTH_CHOICE:-1}"
+
+  case "$AUTH_CHOICE" in
+    1)
+      echo ""
+      echo "Initiating device pairing with $MEMOREAL_API_URL..."
+      START_RESP=""
+      if command -v curl >/dev/null 2>&1; then
+        START_RESP="$(curl -sS -X POST "$MEMOREAL_API_URL/v1/auth/device/start" \
+          -H "Content-Type: application/json" \
+          -d '{"client_name":"install.sh"}' 2>/dev/null || true)"
+      fi
+
+      DEVICE_INFO=""
+      if [ -n "$START_RESP" ]; then
+        if command -v node >/dev/null 2>&1; then
+          DEVICE_INFO="$(node -e '
+            try {
+              const d = JSON.parse(process.argv[1]);
+              if (d.device_code) {
+                console.log([d.device_code, d.user_code || "", d.verification_uri_complete || d.verification_uri || "", d.interval || 5, d.expires_in || 300].join("\t"));
+              }
+            } catch(e) {}
+          ' "$START_RESP" 2>/dev/null || true)"
+        elif has_jq; then
+          DEVICE_INFO="$(printf '%s' "$START_RESP" | jq -r '[.device_code, (.user_code // ""), (.verification_uri_complete // .verification_uri // ""), (.interval // 5), (.expires_in // 300)] | @tsv' 2>/dev/null || true)"
+        fi
+      fi
+
+      if [ -n "$DEVICE_INFO" ]; then
+        DEV_CODE="$(printf '%s' "$DEVICE_INFO" | cut -f1)"
+        DEV_USER_CODE="$(printf '%s' "$DEVICE_INFO" | cut -f2)"
+        DEV_URI="$(printf '%s' "$DEVICE_INFO" | cut -f3)"
+        DEV_INTERVAL="$(printf '%s' "$DEVICE_INFO" | cut -f4)"
+        DEV_EXPIRES="$(printf '%s' "$DEVICE_INFO" | cut -f5)"
+        DEV_INTERVAL="${DEV_INTERVAL:-5}"
+        DEV_EXPIRES="${DEV_EXPIRES:-300}"
+
+        echo ""
+        if [ -n "$DEV_USER_CODE" ]; then
+          echo "  One-time code:  $DEV_USER_CODE"
+        fi
+        echo "  Authorize at:   $DEV_URI"
+        echo ""
+
+        if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+          open "$DEV_URI" 2>/dev/null || true
+        elif command -v xdg-open >/dev/null 2>&1; then
+          xdg-open "$DEV_URI" 2>/dev/null || true
+        elif command -v rundll32.exe >/dev/null 2>&1; then
+          rundll32.exe url.dll,FileProtocolHandler "$DEV_URI" 2>/dev/null || true
+        fi
+
+        echo "Waiting for authorization in browser (Ctrl+C to skip)..."
+        ELAPSED=0
+        while [ "$ELAPSED" -lt "$DEV_EXPIRES" ]; do
+          sleep "$DEV_INTERVAL"
+          ELAPSED=$((ELAPSED + DEV_INTERVAL))
+          POLL_RESP="$(curl -sS -X POST "$MEMOREAL_API_URL/v1/auth/device/poll" \
+            -H "Content-Type: application/json" \
+            -d "{\"device_code\":\"$DEV_CODE\"}" 2>/dev/null || true)"
+
+          POLL_KEY=""
+          POLL_STATUS=""
+          if [ -n "$POLL_RESP" ]; then
+            if command -v node >/dev/null 2>&1; then
+              POLL_KEY="$(node -e '
+                try {
+                  const d = JSON.parse(process.argv[1]);
+                  console.log(d.api_key || d.token || "");
+                } catch(e) {}
+              ' "$POLL_RESP" 2>/dev/null || true)"
+              POLL_STATUS="$(node -e '
+                try {
+                  const d = JSON.parse(process.argv[1]);
+                  console.log(d.error || d.status || "");
+                } catch(e) {}
+              ' "$POLL_RESP" 2>/dev/null || true)"
+            elif has_jq; then
+              POLL_KEY="$(printf '%s' "$POLL_RESP" | jq -r '(.api_key // .token // empty)' 2>/dev/null || true)"
+              POLL_STATUS="$(printf '%s' "$POLL_RESP" | jq -r '(.error // .status // empty)' 2>/dev/null || true)"
+            fi
+          fi
+
+          if [ -n "$POLL_KEY" ]; then
+            MEMOREAL_API_KEY="$POLL_KEY"
+            echo "  Successfully authorized via browser!"
+            break
+          fi
+
+          if [ "$POLL_STATUS" = "expired_token" ] || [ "$POLL_STATUS" = "access_denied" ]; then
+            echo "  Device authorization $POLL_STATUS. Skipping."
+            break
+          fi
+        done
+      else
+        echo "  Could not reach authorization endpoint. Skipping browser flow."
+      fi
+      ;;
+    2)
+      echo ""
+      printf "Paste your API key (input hidden): "
+      stty -echo 2>/dev/null || true
+      read -r -s PASTED_KEY || PASTED_KEY=""
+      stty echo 2>/dev/null || true
+      printf "\n"
+      PASTED_KEY="$(printf '%s' "$PASTED_KEY" | tr -d '\r\n ')"
+      if [ -n "$PASTED_KEY" ]; then
+        if printf '%s' "$PASTED_KEY" | grep -Eq '[;&|`$()]'; then
+          echo "Error: Invalid MEMOREAL_KEY format (only alphanumeric, '_', '.', '-' allowed)." >&2
+          exit 1
+        fi
+        if is_placeholder_key "$PASTED_KEY"; then
+          echo "Placeholder key ignored."
+        elif printf '%s' "$PASTED_KEY" | grep -Eq '^[A-Za-z0-9_.-]+$'; then
+          MEMOREAL_API_KEY="$PASTED_KEY"
+          echo "API key set."
+        else
+          echo "Error: Invalid MEMOREAL_KEY format (only alphanumeric, '_', '.', '-' allowed)." >&2
+          exit 1
+        fi
+      fi
+      ;;
+    3|*)
+      echo ""
+      echo "Skipping authentication. You can run /memoreal-connect later."
+      ;;
+  esac
+fi
+
+MEMORIA_URL="$MEMOREAL_URL"
+MEMORIA_API_URL="$MEMOREAL_API_URL"
+MEMORIA_API_KEY="$MEMOREAL_API_KEY"
 
 echo "Memoreal - Claude Code & OpenCode Cloud Plugin"
 echo "=============================================="
@@ -76,13 +246,20 @@ chmod 700 "$MEMOREAL_DIR" "$BIN_DIR" 2>/dev/null || true
 if [ ! -e "$MEMORIA_DIR" ]; then
   ln -s "$MEMOREAL_DIR" "$MEMORIA_DIR" 2>/dev/null || mkdir -p "$MEMORIA_DIR"
 fi
+if [ -d "$MEMORIA_DIR" ] && [ ! -L "$MEMORIA_DIR" ]; then
+  chmod 700 "$MEMORIA_DIR" 2>/dev/null || true
+  mkdir -p "$MEMORIA_DIR/bin" 2>/dev/null || true
+  chmod 700 "$MEMORIA_DIR/bin" 2>/dev/null || true
+fi
 
 # --- Persist cloud configuration for SessionStart hooks and slash commands ---
 printf 'MEMOREAL_URL="%s"\nMEMOREAL_API_URL="%s"\nMEMOREAL_API_KEY="%s"\nMEMORIA_URL="%s"\nMEMORIA_API_URL="%s"\nMEMORIA_API_KEY="%s"\n' \
   "$MEMOREAL_URL" "$MEMOREAL_API_URL" "$MEMOREAL_API_KEY" \
-  "$MEMOREAL_URL" "$MEMOREAL_API_URL" "$MEMOREAL_API_KEY" > "$CONFIG_ENV"
+  "$MEMORIA_URL" "$MEMORIA_API_URL" "$MEMORIA_API_KEY" > "$CONFIG_ENV"
 chmod 600 "$CONFIG_ENV" 2>/dev/null || true
-if [ ! -L "$MEMORIA_DIR" ] && [ -d "$MEMORIA_DIR" ] && [ "$MEMORIA_DIR" != "$MEMOREAL_DIR" ]; then
+if [ ! -L "$LEGACY_CONFIG_ENV" ] && [ "$LEGACY_CONFIG_ENV" != "$CONFIG_ENV" ]; then
+  mkdir -p "$MEMORIA_DIR" 2>/dev/null || true
+  chmod 700 "$MEMORIA_DIR" 2>/dev/null || true
   cp "$CONFIG_ENV" "$LEGACY_CONFIG_ENV" 2>/dev/null || true
   chmod 600 "$LEGACY_CONFIG_ENV" 2>/dev/null || true
 fi
@@ -118,6 +295,26 @@ if [ -f "$SCRIPT_DIR/bin/memoreal-hook.mjs" ]; then
   chmod +x "$BIN_DIR/memoreal-hook.mjs" 2>/dev/null || true
 fi
 
+# Also maintain $MEMORIA_DIR/bin if separate directory
+if [ ! -L "$MEMORIA_DIR" ] && [ "$MEMORIA_DIR/bin" != "$BIN_DIR" ]; then
+  mkdir -p "$MEMORIA_DIR/bin"
+  chmod 700 "$MEMORIA_DIR/bin" 2>/dev/null || true
+  for f in memoreal-ns memoria-ns memoreal-ns.mjs memoreal-ns.cmd memoreal-hook.mjs; do
+    if [ -f "$SCRIPT_DIR/bin/$f" ]; then
+      cp "$SCRIPT_DIR/bin/$f" "$MEMORIA_DIR/bin/$f"
+      if [ "${f%.cmd}" = "$f" ]; then
+        chmod +x "$MEMORIA_DIR/bin/$f" 2>/dev/null || true
+      fi
+    fi
+  done
+fi
+
+mkdir -p "$OPENCODE_DIR/bin"
+if [ -f "$SCRIPT_DIR/bin/memoreal-ns.mjs" ]; then
+  cp "$SCRIPT_DIR/bin/memoreal-ns.mjs" "$OPENCODE_DIR/bin/memoreal-ns.mjs"
+  chmod +x "$OPENCODE_DIR/bin/memoreal-ns.mjs" 2>/dev/null || true
+fi
+
 # --- Register MCP server (HTTP transport, shared across all Claude Code sessions) ---
 echo ""
 echo "Registering Cloud MCP server..."
@@ -127,8 +324,10 @@ if [ "${MEMOREAL_SKIP_CLAUDE_CLI:-${MEMORIA_SKIP_CLAUDE_CLI:-0}}" != "1" ] && co
   claude mcp remove -s user memoreal 2>/dev/null || true
   if [ -n "$MEMOREAL_API_KEY" ]; then
     claude mcp add -s user --transport http memoreal "$MEMOREAL_URL" --header "Authorization: Bearer $MEMOREAL_API_KEY"
+    claude mcp add -s user --transport http memoria "$MEMORIA_URL" --header "Authorization: Bearer $MEMORIA_API_KEY"
   else
     claude mcp add -s user --transport http memoreal "$MEMOREAL_URL"
+    claude mcp add -s user --transport http memoria "$MEMORIA_URL"
   fi
   echo "  MCP registered (user scope, transport=http, url=$MEMOREAL_URL)"
 else
@@ -159,28 +358,49 @@ echo ""
 echo "Installing hooks..."
 HOOKS_JSON="$SCRIPT_DIR/hooks/hooks.json"
 
-if command -v jq >/dev/null 2>&1 && [ -f "$HOOKS_JSON" ]; then
-  if [ -f "$SETTINGS_JSON" ]; then
-    cp "$SETTINGS_JSON" "$SETTINGS_JSON.bak"
-    jq --slurpfile plugin_hooks "$HOOKS_JSON" '
-      .hooks //= {} |
-      reduce ($plugin_hooks[0].hooks | to_entries[]) as $entry (
-        .;
-        .hooks[$entry.key] = (
-          [(.hooks[$entry.key] // [])[] | select(
-            (.hooks | tostring | test("\\[(memoreal|memoria)[\\]-]")) | not
-          )] + $entry.value
+if [ -f "$HOOKS_JSON" ]; then
+  if has_jq; then
+    if [ -f "$SETTINGS_JSON" ]; then
+      cp "$SETTINGS_JSON" "$SETTINGS_JSON.bak"
+      jq --slurpfile plugin_hooks "$HOOKS_JSON" '
+        .hooks //= {} |
+        reduce ($plugin_hooks[0].hooks | to_entries[]) as $entry (
+          .;
+          .hooks[$entry.key] = (
+            [(.hooks[$entry.key] // [])[] | select(
+              (.hooks | tostring | test("\\[(memoreal|memoria)[\\]-]")) | not
+            )] + $entry.value
+          )
         )
-      )
-    ' "$SETTINGS_JSON.bak" > "$SETTINGS_JSON"
+      ' "$SETTINGS_JSON.bak" > "$SETTINGS_JSON"
+      echo "  Hooks merged into $SETTINGS_JSON"
+    else
+      mkdir -p "$(dirname "$SETTINGS_JSON")"
+      jq --slurpfile plugin_hooks "$HOOKS_JSON" -n '{ hooks: $plugin_hooks[0].hooks }' > "$SETTINGS_JSON"
+      echo "  Created $SETTINGS_JSON with hooks"
+    fi
+  elif command -v node >/dev/null 2>&1; then
+    node -e '
+      const fs = require("fs");
+      const settingsFile = process.argv[1];
+      const hooksFile = process.argv[2];
+      let settings = {};
+      if (fs.existsSync(settingsFile)) {
+        try { settings = JSON.parse(fs.readFileSync(settingsFile, "utf8")); } catch(e) {}
+      } else {
+        const path = require("path");
+        fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+      }
+      settings.hooks = settings.hooks || {};
+      const pluginHooks = JSON.parse(fs.readFileSync(hooksFile, "utf8")).hooks || {};
+      for (const [key, val] of Object.entries(pluginHooks)) {
+        const existing = (settings.hooks[key] || []).filter(h => !/\[(memoreal|memoria)[\-]/.test(JSON.stringify(h)));
+        settings.hooks[key] = existing.concat(val);
+      }
+      fs.writeFileSync(settingsFile, JSON.stringify(settings, null, 2) + "\n");
+    ' "$SETTINGS_JSON" "$HOOKS_JSON"
     echo "  Hooks merged into $SETTINGS_JSON"
-  else
-    mkdir -p "$(dirname "$SETTINGS_JSON")"
-    jq --slurpfile plugin_hooks "$HOOKS_JSON" -n '{ hooks: $plugin_hooks[0].hooks }' > "$SETTINGS_JSON"
-    echo "  Created $SETTINGS_JSON with hooks"
   fi
-else
-  echo "  Warning: jq not found, skipping hook installation"
 fi
 
 # --- Install CLAUDE.md and OpenCode AGENTS.md instructions ---
@@ -228,116 +448,264 @@ if [ -f "$SCRIPT_DIR/opencode/memoria-hooks.js" ]; then
   echo "  Installed $OPENCODE_DIR/plugins/memoria-hooks.js"
 fi
 
-if command -v jq >/dev/null 2>&1; then
-  if [ -f "$OPENCODE_JSON" ]; then
-    cp "$OPENCODE_JSON" "$OPENCODE_JSON.bak"
-    jq --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '
-      .mcp //= {} |
-      .mcp.memoreal = ((.mcp.memoreal // {}) + { "type": "remote", "url": $url, "enabled": true } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
-    ' "$OPENCODE_JSON.bak" > "$OPENCODE_JSON"
-    chmod 600 "$OPENCODE_JSON" 2>/dev/null || true
-    echo "  Updated MCP server in $OPENCODE_JSON"
-  else
-    jq -n --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '{
-      "$schema": "https://opencode.ai/config.json",
-      "mcp": {
-        "memoreal": ({
-          "type": "remote",
-          "url": $url,
-          "enabled": true
-        } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
+upsert_opencode_json() {
+  mkdir -p "$(dirname "$OPENCODE_JSON")"
+  if has_jq; then
+    local tmp
+    tmp="$(mktemp 2>/dev/null || echo "$OPENCODE_JSON.tmp")"
+    if [ -f "$OPENCODE_JSON" ]; then
+      cp "$OPENCODE_JSON" "$OPENCODE_JSON.bak"
+      jq --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '
+        .mcp //= {} |
+        .mcp.memoreal = ((.mcp.memoreal // {}) + { "type": "remote", "url": $url, "enabled": true } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end)) |
+        .mcp.memoria = ((.mcp.memoria // {}) + { "type": "remote", "url": $url, "enabled": true } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
+      ' "$OPENCODE_JSON.bak" > "$tmp" && mv "$tmp" "$OPENCODE_JSON"
+    else
+      jq -n --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '{
+        "$schema": "https://opencode.ai/config.json",
+        "mcp": {
+          "memoreal": ({ "type": "remote", "url": $url, "enabled": true } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end)),
+          "memoria": ({ "type": "remote", "url": $url, "enabled": true } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
+        }
+      }' > "$tmp" && mv "$tmp" "$OPENCODE_JSON"
+    fi
+  elif command -v node >/dev/null 2>&1; then
+    node -e '
+      const fs = require("fs");
+      const file = process.argv[1];
+      const url = process.argv[2];
+      const key = process.argv[3];
+      let doc = { "$schema": "https://opencode.ai/config.json", mcp: {} };
+      if (fs.existsSync(file)) {
+        try { doc = JSON.parse(fs.readFileSync(file, "utf8")); } catch(e) {}
       }
-    }' > "$OPENCODE_JSON"
-    chmod 600 "$OPENCODE_JSON" 2>/dev/null || true
-    echo "  Created $OPENCODE_JSON with Memoreal Cloud MCP"
+      doc.mcp = doc.mcp || {};
+      const entry = { type: "remote", url, enabled: true };
+      if (key) entry.headers = { Authorization: "Bearer " + key };
+      doc.mcp.memoreal = Object.assign({}, doc.mcp.memoreal || {}, entry);
+      doc.mcp.memoria = Object.assign({}, doc.mcp.memoria || {}, entry);
+      fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
+    ' "$OPENCODE_JSON" "$MEMOREAL_URL" "$MEMOREAL_API_KEY"
   fi
+  chmod 600 "$OPENCODE_JSON" 2>/dev/null || true
+  echo "  Updated MCP servers in $OPENCODE_JSON"
+}
 
-  upsert_mcp_servers_json() {
-    local TARGET_JSON="$1"
-    local LABEL="$2"
-    mkdir -p "$(dirname "$TARGET_JSON")"
+upsert_mcp_servers_json() {
+  local TARGET_JSON="$1"
+  local LABEL="$2"
+  mkdir -p "$(dirname "$TARGET_JSON")"
+  if has_jq; then
+    local tmp
+    tmp="$(mktemp 2>/dev/null || echo "$TARGET_JSON.tmp")"
     if [ -f "$TARGET_JSON" ]; then
       cp "$TARGET_JSON" "$TARGET_JSON.bak"
       jq --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '
         .mcpServers //= {} |
-        .mcpServers.memoreal = ({ "type": "http", "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
-      ' "$TARGET_JSON.bak" > "$TARGET_JSON"
-      chmod 600 "$TARGET_JSON" 2>/dev/null || true
+        .mcpServers.memoreal = ({ "type": "http", "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end)) |
+        .mcpServers.memoria = ({ "type": "http", "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
+      ' "$TARGET_JSON.bak" > "$tmp" && mv "$tmp" "$TARGET_JSON"
       echo "  Updated $LABEL MCP config in $TARGET_JSON"
     else
       jq -n --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '{
         "mcpServers": {
-          "memoreal": ({ "type": "http", "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
+          "memoreal": ({ "type": "http", "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end)),
+          "memoria": ({ "type": "http", "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
         }
-      }' > "$TARGET_JSON"
-      chmod 600 "$TARGET_JSON" 2>/dev/null || true
+      }' > "$tmp" && mv "$tmp" "$TARGET_JSON"
       echo "  Configured $LABEL MCP in $TARGET_JSON"
     fi
-  }
-
-  upsert_mcp_servers_json "$HOME/.cursor/mcp.json" "Cursor"
-  upsert_mcp_servers_json "$HOME/.codeium/windsurf/mcp_config.json" "Windsurf"
-  upsert_mcp_servers_json "$HOME/.codex/mcp.json" "OpenAI Codex CLI"
-  upsert_mcp_servers_json "$HOME/.gemini/settings.json" "Gemini CLI"
-  upsert_mcp_servers_json "$HOME/.vscode/mcp.json" "VS Code / GitHub Copilot"
-  upsert_mcp_servers_json "$HOME/.cline/mcp_settings.json" "Cline"
-  upsert_mcp_servers_json "$HOME/.roo/mcp.json" "Roo Code"
-  upsert_mcp_servers_json "$HOME/.kilocode/mcp.json" "Kilo Code"
-  upsert_mcp_servers_json "$HOME/.continue/mcpServers/memoreal.json" "Continue.dev"
-  upsert_mcp_servers_json "$HOME/.config/goose/mcp.json" "Goose"
-  upsert_mcp_servers_json "$HOME/.config/amp/settings.json" "Amp"
-
-  # Zed uses .context_servers.memoreal
-  ZED_SETTINGS="$HOME/.config/zed/settings.json"
-  mkdir -p "$(dirname "$ZED_SETTINGS")"
-  if [ -f "$ZED_SETTINGS" ]; then
-    cp "$ZED_SETTINGS" "$ZED_SETTINGS.bak"
-    jq --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '
-      .context_servers //= {} |
-      .context_servers.memoreal = ({ "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
-    ' "$ZED_SETTINGS.bak" > "$ZED_SETTINGS" 2>/dev/null || cp "$ZED_SETTINGS.bak" "$ZED_SETTINGS"
-    chmod 600 "$ZED_SETTINGS" 2>/dev/null || true
-    echo "  Updated Zed MCP config in $ZED_SETTINGS"
-  else
-    jq -n --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '{
-      "context_servers": {
-        "memoreal": ({ "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
+  elif command -v node >/dev/null 2>&1; then
+    node -e '
+      const fs = require("fs");
+      const file = process.argv[1];
+      const url = process.argv[2];
+      const key = process.argv[3];
+      let doc = { mcpServers: {} };
+      if (fs.existsSync(file)) {
+        try { doc = JSON.parse(fs.readFileSync(file, "utf8")); } catch(e) {}
       }
-    }' > "$ZED_SETTINGS"
-    chmod 600 "$ZED_SETTINGS" 2>/dev/null || true
-    echo "  Configured Zed MCP in $ZED_SETTINGS"
+      doc.mcpServers = doc.mcpServers || {};
+      const entry = { type: "http", url };
+      if (key) entry.headers = { Authorization: "Bearer " + key };
+      doc.mcpServers.memoreal = Object.assign({}, doc.mcpServers.memoreal || {}, entry);
+      doc.mcpServers.memoria = Object.assign({}, doc.mcpServers.memoria || {}, entry);
+      fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
+    ' "$TARGET_JSON" "$MEMOREAL_URL" "$MEMOREAL_API_KEY"
+    echo "  Configured $LABEL MCP in $TARGET_JSON"
   fi
+  chmod 600 "$TARGET_JSON" 2>/dev/null || true
+}
 
-  if [ "$(uname -s 2>/dev/null || echo '')" = "Darwin" ]; then
-    upsert_mcp_servers_json "$HOME/Library/Application Support/Claude/claude_desktop_config.json" "Claude Desktop"
-  else
-    upsert_mcp_servers_json "$HOME/.config/Claude/claude_desktop_config.json" "Claude Desktop"
+upsert_continue_json() {
+  local TARGET_JSON="$1"
+  local SERVER_NAME="$2"
+  mkdir -p "$(dirname "$TARGET_JSON")"
+  if has_jq; then
+    local tmp
+    tmp="$(mktemp 2>/dev/null || echo "$TARGET_JSON.tmp")"
+    jq -n --arg name "$SERVER_NAME" --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '{
+      "name": $name,
+      "type": "http",
+      "url": $url,
+      "mcpServers": {
+        ($name): ({ "type": "http", "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
+      }
+    } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end)' > "$tmp" && mv "$tmp" "$TARGET_JSON"
+  elif command -v node >/dev/null 2>&1; then
+    node -e '
+      const fs = require("fs");
+      const file = process.argv[1];
+      const name = process.argv[2];
+      const url = process.argv[3];
+      const key = process.argv[4];
+      const entry = { type: "http", url };
+      if (key) entry.headers = { Authorization: "Bearer " + key };
+      const doc = {
+        name,
+        type: "http",
+        url,
+        mcpServers: { [name]: entry }
+      };
+      if (key) doc.headers = { Authorization: "Bearer " + key };
+      fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
+    ' "$TARGET_JSON" "$SERVER_NAME" "$MEMOREAL_URL" "$MEMOREAL_API_KEY"
   fi
+  chmod 600 "$TARGET_JSON" 2>/dev/null || true
+  echo "  Configured Continue.dev ($SERVER_NAME) MCP in $TARGET_JSON"
+}
+
+upsert_zed_json() {
+  local TARGET_JSON="$HOME/.config/zed/settings.json"
+  mkdir -p "$(dirname "$TARGET_JSON")"
+  if has_jq; then
+    local tmp
+    tmp="$(mktemp 2>/dev/null || echo "$TARGET_JSON.tmp")"
+    if [ -f "$TARGET_JSON" ]; then
+      cp "$TARGET_JSON" "$TARGET_JSON.bak"
+      jq --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '
+        .context_servers //= {} |
+        .context_servers.memoreal = ({ "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end)) |
+        .context_servers.memoria = ({ "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
+      ' "$TARGET_JSON.bak" > "$tmp" 2>/dev/null && mv "$tmp" "$TARGET_JSON" || cp "$TARGET_JSON.bak" "$TARGET_JSON"
+      echo "  Updated Zed MCP config in $TARGET_JSON"
+    else
+      jq -n --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '{
+        "context_servers": {
+          "memoreal": ({ "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end)),
+          "memoria": ({ "url": $url } + (if ($key | length) > 0 then { "headers": { "Authorization": ("Bearer " + $key) } } else {} end))
+        }
+      }' > "$tmp" 2>/dev/null && mv "$tmp" "$TARGET_JSON"
+      echo "  Configured Zed MCP in $TARGET_JSON"
+    fi
+  elif command -v node >/dev/null 2>&1; then
+    node -e '
+      const fs = require("fs");
+      const file = process.argv[1];
+      const url = process.argv[2];
+      const key = process.argv[3];
+      let doc = { context_servers: {} };
+      if (fs.existsSync(file)) {
+        try { doc = JSON.parse(fs.readFileSync(file, "utf8")); } catch(e) {}
+      }
+      doc.context_servers = doc.context_servers || {};
+      const entry = { url };
+      if (key) entry.headers = { Authorization: "Bearer " + key };
+      doc.context_servers.memoreal = Object.assign({}, doc.context_servers.memoreal || {}, entry);
+      doc.context_servers.memoria = Object.assign({}, doc.context_servers.memoria || {}, entry);
+      fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
+    ' "$TARGET_JSON" "$MEMOREAL_URL" "$MEMOREAL_API_KEY"
+    echo "  Configured Zed MCP in $TARGET_JSON"
+  fi
+  chmod 600 "$TARGET_JSON" 2>/dev/null || true
+}
+
+upsert_opencode_json
+upsert_mcp_servers_json "$HOME/.cursor/mcp.json" "Cursor"
+upsert_mcp_servers_json "$HOME/.codeium/windsurf/mcp_config.json" "Windsurf"
+upsert_mcp_servers_json "$HOME/.codex/mcp.json" "OpenAI Codex CLI"
+upsert_mcp_servers_json "$HOME/.gemini/settings.json" "Gemini CLI"
+upsert_mcp_servers_json "$HOME/.vscode/mcp.json" "VS Code / GitHub Copilot"
+upsert_mcp_servers_json "$HOME/.cline/mcp_settings.json" "Cline"
+upsert_mcp_servers_json "$HOME/.roo/mcp.json" "Roo Code"
+upsert_mcp_servers_json "$HOME/.kilocode/mcp.json" "Kilo Code"
+upsert_continue_json "$HOME/.continue/mcpServers/memoreal.json" "memoreal"
+upsert_continue_json "$HOME/.continue/mcpServers/memoria.json" "memoria"
+upsert_mcp_servers_json "$HOME/.config/goose/mcp.json" "Goose"
+upsert_mcp_servers_json "$HOME/.config/amp/settings.json" "Amp"
+upsert_zed_json
+
+if [ "$(uname -s 2>/dev/null || echo '')" = "Darwin" ]; then
+  upsert_mcp_servers_json "$HOME/Library/Application Support/Claude/claude_desktop_config.json" "Claude Desktop"
+else
+  upsert_mcp_servers_json "$HOME/.config/Claude/claude_desktop_config.json" "Claude Desktop"
 fi
 
 # --- Clean up stale config from old installs ---
 STALE_MCP="$HOME/.claude/.mcp.json"
-if [ -f "$STALE_MCP" ] && command -v jq >/dev/null 2>&1; then
-  if jq -e '.mcpServers.memoria // .mcpServers.memoreal' "$STALE_MCP" >/dev/null 2>&1; then
-    jq 'del(.mcpServers.memoria) | del(.mcpServers.memoreal) | if .mcpServers == {} then del(.mcpServers) else . end' "$STALE_MCP" > "$STALE_MCP.tmp"
-    if [ "$(jq 'length' "$STALE_MCP.tmp" 2>/dev/null)" = "0" ]; then
-      rm -f "$STALE_MCP" "$STALE_MCP.tmp"
-    else
-      mv "$STALE_MCP.tmp" "$STALE_MCP"
+if [ -f "$STALE_MCP" ]; then
+  if has_jq; then
+    if jq -e '.mcpServers.memoria // .mcpServers.memoreal' "$STALE_MCP" >/dev/null 2>&1; then
+      jq 'del(.mcpServers.memoria) | del(.mcpServers.memoreal) | if .mcpServers == {} then del(.mcpServers) else . end' "$STALE_MCP" > "$STALE_MCP.tmp"
+      if [ "$(jq 'length' "$STALE_MCP.tmp" 2>/dev/null)" = "0" ]; then
+        rm -f "$STALE_MCP" "$STALE_MCP.tmp"
+      else
+        mv "$STALE_MCP.tmp" "$STALE_MCP"
+      fi
+      echo "  Cleaned stale .mcp.json"
     fi
-    echo "  Cleaned stale .mcp.json"
+  elif command -v node >/dev/null 2>&1; then
+    node -e '
+      const fs = require("fs");
+      const file = process.argv[1];
+      try {
+        const doc = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (doc.mcpServers && (doc.mcpServers.memoria || doc.mcpServers.memoreal)) {
+          delete doc.mcpServers.memoria;
+          delete doc.mcpServers.memoreal;
+          if (Object.keys(doc.mcpServers).length === 0) delete doc.mcpServers;
+          if (Object.keys(doc).length === 0) {
+            fs.unlinkSync(file);
+          } else {
+            fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
+          }
+        }
+      } catch(e) {}
+    ' "$STALE_MCP"
   fi
 fi
 
-if [ -f "$SETTINGS_JSON" ] && command -v jq >/dev/null 2>&1; then
-  if jq -e '.mcpServers.memoria' "$SETTINGS_JSON" >/dev/null 2>&1; then
-    cp "$SETTINGS_JSON" "$SETTINGS_JSON.bak"
-    jq 'del(.mcpServers.memoria)' "$SETTINGS_JSON.bak" > "$SETTINGS_JSON"
-    echo "  Cleaned stale mcpServers from settings"
-  fi
-  if jq -e '.enabledPlugins["memoria@local-plugins"]' "$SETTINGS_JSON" >/dev/null 2>&1; then
-    jq 'del(.enabledPlugins["memoria@local-plugins"])' "$SETTINGS_JSON" > "$SETTINGS_JSON.tmp" \
-      && mv "$SETTINGS_JSON.tmp" "$SETTINGS_JSON"
+if [ -f "$SETTINGS_JSON" ]; then
+  if has_jq; then
+    if jq -e '.mcpServers.memoria' "$SETTINGS_JSON" >/dev/null 2>&1; then
+      cp "$SETTINGS_JSON" "$SETTINGS_JSON.bak"
+      jq 'del(.mcpServers.memoria)' "$SETTINGS_JSON.bak" > "$SETTINGS_JSON"
+      echo "  Cleaned stale mcpServers from settings"
+    fi
+    if jq -e '.enabledPlugins["memoria@local-plugins"]' "$SETTINGS_JSON" >/dev/null 2>&1; then
+      jq 'del(.enabledPlugins["memoria@local-plugins"])' "$SETTINGS_JSON" > "$SETTINGS_JSON.tmp" \
+        && mv "$SETTINGS_JSON.tmp" "$SETTINGS_JSON"
+    fi
+  elif command -v node >/dev/null 2>&1; then
+    node -e '
+      const fs = require("fs");
+      const file = process.argv[1];
+      try {
+        const doc = JSON.parse(fs.readFileSync(file, "utf8"));
+        let modified = false;
+        if (doc.mcpServers && doc.mcpServers.memoria) {
+          delete doc.mcpServers.memoria;
+          modified = true;
+        }
+        if (doc.enabledPlugins && doc.enabledPlugins["memoria@local-plugins"]) {
+          delete doc.enabledPlugins["memoria@local-plugins"];
+          modified = true;
+        }
+        if (modified) {
+          fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
+        }
+      } catch(e) {}
+    ' "$SETTINGS_JSON"
   fi
 fi
 
