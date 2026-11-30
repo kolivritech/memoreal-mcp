@@ -87,6 +87,11 @@ describe('README.md Documentation', () => {
     assert.ok(readmeContent.includes('Java'));
     assert.ok(readmeContent.includes('C#'));
   });
+
+  it('does not expose personal email or WhatsApp phone number in README.md', () => {
+    assert.ok(!readmeContent.includes('054-787-5670'), 'README.md must not include WhatsApp phone number');
+    assert.ok(!readmeContent.includes('stas@kolivri.com'), 'README.md must not include personal email');
+  });
 });
 
 describe('install.sh Script Verification', () => {
