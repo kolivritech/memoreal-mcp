@@ -1,0 +1,34 @@
+name: 'Memoreal PR Blast-Radius & Memory Guard'
+description: 'Deterministic blast-radius, symbol impact, and team memory guard for Pull Requests — powered by Memoreal.'
+author: 'Kolivri'
+branding:
+  icon: 'cpu'
+  color: 'green'
+inputs:
+  memoreal-api-key:
+    description: 'Memoreal Cloud API key (MEMOREAL_API_KEY) for deep AST blast radius and team rule recall'
+    required: false
+    default: ''
+  github-token:
+    description: 'GitHub token for PR comment upsert (defaults to github.token)'
+    required: false
+    default: ${{ github.token }}
+  api-url:
+    description: 'Memoreal Cloud MCP endpoint URL'
+    required: false
+    default: 'https://memoreal.kolivri.com'
+  base-ref:
+    description: 'Git base reference or SHA for diff comparison'
+    required: false
+    default: ''
+  head-ref:
+    description: 'Git head reference or SHA for diff comparison'
+    required: false
+    default: ''
+  comment-on-pr:
+    description: 'Whether to post/update a comment on the Pull Request'
+    required: false
+    default: 'true'
+runs:
+  using: 'node20'
+  main: 'bin/memoreal-pr-guard.mjs'
