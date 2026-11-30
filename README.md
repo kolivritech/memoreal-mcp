@@ -104,6 +104,57 @@ Memoreal Cloud provides deterministic, high-speed memory architectures tailored 
 
 ---
 
+## Agent Amnesia & Rule-Rot Scanner (`memoreal-mcp audit`)
+
+Scan repository instruction files across all 17 agent harnesses (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.github/copilot-instructions.md`, etc.) for prompt token tax, conflicting version/behavior directives, stale markers, and long-term memory readiness:
+
+```bash
+# Terminal scorecard
+npx -y @kolivri/memoreal-mcp audit
+
+# Target specific project directory
+npx -y @kolivri/memoreal-mcp audit /path/to/project
+
+# Machine-readable JSON output for CI pipelines
+npx -y @kolivri/memoreal-mcp audit --json
+```
+
+---
+
+## GitHub PR Blast-Radius & Memory Guard Action (`action.yml`)
+
+Automate architectural blast-radius assessment, symbol impact detection, and team rule checks on every Pull Request using `kolivritech/memoreal-mcp@main`:
+
+```yaml
+name: Memoreal PR Guard
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+jobs:
+  pr-guard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: kolivritech/memoreal-mcp@main
+        with:
+          memoreal-api-key: ${{ secrets.MEMOREAL_API_KEY }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+```
+
+You can also run the guard directly via CLI:
+```bash
+npx -y @kolivri/memoreal-mcp pr-guard
+```
+
+---
+
 ## Installation
 
 ### 1. Interactive CLI Setup & Auto-Hook Provisioning (Recommended)

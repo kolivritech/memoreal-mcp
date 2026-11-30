@@ -168,3 +168,12 @@ Today: 2026-11-30
   ]
 }
 ```
+
+---
+
+## Implementation Results
+
+- **Wave 0 (`WS-0`, `WS-1`, `WS-2`)**: Implemented `src/audit.mjs` + `test/audit.test.mjs` (`6/6` passing), `action.yml` + `src/pr-guard.mjs` + `bin/memoreal-pr-guard.mjs` + `test/pr-guard.test.mjs` (`11/11` passing), and `src/logo-png.mjs` + `assets/logo-400.png` + `llms-install.md` + `test/marketplace-assets.test.mjs` (`4/4` passing).
+- **Wave 1 (`WS-3`)**: Wired `audit` and `pr-guard` CLI subcommands into `src/server.mjs`, exposed `memoreal-pr-guard`, `action.yml`, and `llms-install.md` in `package.json`, documented both features in `README.md` with zero personal emails/phone numbers, and verified end-to-end subprocess + mock HTTP execution in `test/audit-and-pr-guard.e2e.test.mjs` (`43/43` targeted suite passing).
+
+
