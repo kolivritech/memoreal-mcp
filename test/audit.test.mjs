@@ -247,4 +247,65 @@ describe("Agent Amnesia & Rule-Rot Scanner (src/audit.mjs)", () => {
       cleanupTempDir(tempDir);
     }
   });
+
+  it("avoids false contradictions on ordinary prose (next X seconds/minutes) and distinct directives with determiners", () => {
+    const tempDir = createTempDir("audit-perturbation-");
+    try {
+      fs.writeFileSync(
+        path.join(tempDir, "package.json"),
+        JSON.stringify({ name: "perturbation-repo", version: "1.0.0" })
+      );
+
+      const content =
+        "# Operational Rules\n" +
+        "Wait for the next 5 seconds before retrying.\n" +
+        "Schedule background poll within the next 30 minutes.\n" +
+        "ALWAYS use the Edit tool for surgical changes.\n" +
+        "Never use the force flag on git push.\n";
+
+      fs.writeFileSync(path.join(tempDir, "CLAUDE.md"), content, "utf8");
+
+      const report = auditProjectMemory({ projectDir: tempDir, runGit: false });
+
+      assert.equal(report.contradictions.length, 0, "Should have zero false contradictions");
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  });
+
+  it("detects genuine Next.js version conflicts and opposing directives with determiners", () => {
+    const tempDir = createTempDir("audit-next-conflicts-");
+    try {
+      fs.writeFileSync(
+        path.join(tempDir, "package.json"),
+        JSON.stringify({ name: "next-conflict-repo", version: "1.0.0" })
+      );
+
+      fs.writeFileSync(
+        path.join(tempDir, "CLAUDE.md"),
+        "We use Next.js 14 for the web app.\nNever use the legacy-api.\n",
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(tempDir, ".cursorrules"),
+        "Upgrade to Next 15 app router.\nAlways use the legacy-api for backward compatibility.\n",
+        "utf8"
+      );
+
+      const report = auditProjectMemory({ projectDir: tempDir, runGit: false });
+
+      assert.equal(report.contradictions.length, 2);
+      const nextConflict = report.contradictions.find(
+        (c) => c.includes("Next.js") && c.includes("14") && c.includes("15")
+      );
+      assert.ok(nextConflict, "Should detect Next.js 14 vs 15 conflict");
+
+      const directiveConflict = report.contradictions.find((c) =>
+        c.includes("legacy-api")
+      );
+      assert.ok(directiveConflict, "Should detect opposing legacy-api directive");
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  });
 });

@@ -34,9 +34,33 @@ const VERSION_CONFLICT_TARGETS = [
   { name: "PostgreSQL", regex: /\bpostgres(?:ql)?(?:\s+|[:=]\s*)(?:v(?:ersion)?\s*)?(\d+)/gi },
   { name: "Python", regex: /\bpython(?:\s+|[:=]\s*)(?:v(?:ersion)?\s*)?(\d+)/gi },
   { name: "React", regex: /\breact(?:\s+|[:=]\s*)(?:v(?:ersion)?\s*)?(\d+)/gi },
-  { name: "Next.js", regex: /\bnext(?:\.js)?(?:\s+|[:=]\s*)(?:v(?:ersion)?\s*)?(\d+)/gi },
+  {
+    name: "Next.js",
+    regex:
+      /(?:\b[nN]ext\.[jJ][sS](?:\s+|[:=]\s*)(?:[vV](?:[eE][rR][sS][iI][oO][nN])?\s*)?(\d+)|\b[nN]ext\s*[:=]\s*[vV]?(\d+)|\b[nN]ext\s+[vV](\d+)|\bNext\s+(\d+)\b(?!\s+(?:second|minute|hour|day|week|month|year|step|line|turn|item|phase|run|attempt|page|time)s?\b))/g,
+  },
   { name: "Tailwind", regex: /\btailwind(?:css)?(?:\s+|[:=]\s*)(?:v(?:ersion)?\s*)?(\d+)/gi },
 ];
+
+const DIRECTIVE_STOPWORDS = new Set([
+  "the",
+  "a",
+  "an",
+  "this",
+  "that",
+  "these",
+  "those",
+  "it",
+  "them",
+  "our",
+  "your",
+  "their",
+]);
+
+const NEVER_DIRECTIVE_REGEX =
+  /\bnever\s+use\s+[`"']?(?:(?:the|a|an|this|that|these|those|our|your|their)\s+[`"']?)?([a-zA-Z0-9_.-]+)[`"']?/gi;
+const ALWAYS_DIRECTIVE_REGEX =
+  /\balways\s+use\s+[`"']?(?:(?:the|a|an|this|that|these|those|our|your|their)\s+[`"']?)?([a-zA-Z0-9_.-]+)[`"']?/gi;
 
 function calculateGrade(score) {
   if (score >= 85) return "A";
@@ -123,8 +147,9 @@ export function auditProjectMemory({ projectDir = process.cwd(), runGit = true }
   for (const target of VERSION_CONFLICT_TARGETS) {
     const versions = new Set();
     for (const match of combinedContent.matchAll(target.regex)) {
-      if (match[1]) {
-        versions.add(match[1]);
+      const v = match[1] || match[2] || match[3] || match[4];
+      if (v) {
+        versions.add(v);
       }
     }
     if (versions.size > 1) {
@@ -138,14 +163,24 @@ export function auditProjectMemory({ projectDir = process.cwd(), runGit = true }
   const neverDirectives = new Set();
   const alwaysDirectives = new Set();
 
-  for (const match of combinedContent.matchAll(/\bnever\s+use\s+[`"']?([a-zA-Z0-9_.-]+)[`"']?/gi)) {
-    const term = match[1].toLowerCase().replace(/[.,;:]+$/, "");
-    if (term) neverDirectives.add(term);
+  for (const match of combinedContent.matchAll(NEVER_DIRECTIVE_REGEX)) {
+    const term = match[1]
+      .toLowerCase()
+      .replace(/^[`"']+/, "")
+      .replace(/[.,;:`"']+$/, "");
+    if (term && !DIRECTIVE_STOPWORDS.has(term)) {
+      neverDirectives.add(term);
+    }
   }
 
-  for (const match of combinedContent.matchAll(/\balways\s+use\s+[`"']?([a-zA-Z0-9_.-]+)[`"']?/gi)) {
-    const term = match[1].toLowerCase().replace(/[.,;:]+$/, "");
-    if (term) alwaysDirectives.add(term);
+  for (const match of combinedContent.matchAll(ALWAYS_DIRECTIVE_REGEX)) {
+    const term = match[1]
+      .toLowerCase()
+      .replace(/^[`"']+/, "")
+      .replace(/[.,;:`"']+$/, "");
+    if (term && !DIRECTIVE_STOPWORDS.has(term)) {
+      alwaysDirectives.add(term);
+    }
   }
 
   for (const term of alwaysDirectives) {

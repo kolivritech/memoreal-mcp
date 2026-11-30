@@ -34,14 +34,14 @@ index 1111111..2222222 100644
 -  return a + b;
 -}
 +export function add(a, b) {
-+  return a + b;
+  return a + b;
 +}
 +export const multiply = (x, y) => x * y;
 `
   const result = analyzeDiffLocally(diff)
   assert.deepEqual(result.changedFiles, ["src/math.mjs"])
   assert.equal(result.deletions, 3)
-  assert.equal(result.additions, 4)
+  assert.equal(result.additions, 3)
   assert.ok(result.touchedSymbols.includes("existingHelper"))
   assert.ok(result.touchedSymbols.includes("oldAdd"))
   assert.ok(result.touchedSymbols.includes("add"))
@@ -324,6 +324,103 @@ test("upsertGitHubPrComment: idempotently creates comment then updates existing 
   assert.equal(commentStore.length, 1)
   assert.equal(secondRes.commentId, 501)
   assert.ok(commentStore[0].body.includes("Run 2 updated body"))
+})
+
+test("upsertGitHubPrComment: passes AbortSignal and attaches HTTP status on failure", async () => {
+  const signals = []
+  const mockFetch = async (url, opts = {}) => {
+    signals.push(opts.signal)
+    if (opts.method === "POST") {
+      return {
+        ok: false,
+        status: 422,
+        text: async () => "Validation Failed",
+      }
+    }
+    return {
+      ok: true,
+      json: async () => [],
+    }
+  }
+
+  await assert.rejects(
+    async () => {
+      await upsertGitHubPrComment({
+        repo: "acme/project",
+        prNumber: 1,
+        token: "tok",
+        body: "test",
+        fetchImpl: mockFetch,
+      })
+    },
+    (err) => {
+      assert.equal(err.status, 422)
+      return true
+    }
+  )
+
+  assert.ok(signals.length >= 2)
+  for (const sig of signals) {
+    assert.ok(sig instanceof AbortSignal)
+  }
+})
+
+test("runPrGuard: leading '-' in baseRef or headRef throws Invalid git ref", async () => {
+  await assert.rejects(
+    async () => {
+      await runPrGuard({
+        baseRef: "--output=/tmp/malicious",
+      })
+    },
+    {
+      message: 'Invalid git ref: refs must not start with "-"',
+    }
+  )
+
+  await assert.rejects(
+    async () => {
+      await runPrGuard({
+        headRef: "-f",
+      })
+    },
+    {
+      message: 'Invalid git ref: refs must not start with "-"',
+    }
+  )
+})
+
+test("runPrGuard: HTTP 403 on comment POST returns action skipped without throwing", async () => {
+  const mockFetch = async (url, opts = {}) => {
+    const method = opts.method || "GET"
+    if (method === "GET") {
+      return {
+        ok: true,
+        json: async () => [],
+      }
+    }
+    if (method === "POST") {
+      return {
+        ok: false,
+        status: 403,
+        text: async () => "Resource not accessible by integration",
+      }
+    }
+    return { ok: false, status: 404 }
+  }
+
+  const result = await runPrGuard({
+    diffText: `diff --git a/README.md b/README.md\n+++ b/README.md\n+test\n`,
+    prNumber: 88,
+    repo: "forked/repo",
+    token: "github_pat_readonly",
+    commentOnPr: true,
+    fetchImpl: mockFetch,
+  })
+
+  assert.equal(result.ok, true)
+  assert.equal(result.commentResult?.action, "skipped")
+  assert.equal(result.commentResult?.status, 403)
+  assert.equal(result.commentResult?.reason, "forbidden_fork_token")
 })
 
 test("runPrGuard: full execution with diffText and mocked comment upsert", async () => {

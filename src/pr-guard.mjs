@@ -354,10 +354,14 @@ export async function upsertGitHubPrComment({
   const listRes = await fetchImpl(listUrl, {
     method: "GET",
     headers: baseHeaders,
+    signal: AbortSignal.timeout(10000),
   })
 
   if (!listRes.ok) {
-    throw new Error(`Failed to list GitHub comments: ${listRes.status} ${await listRes.text().catch(() => "")}`)
+    const text = await listRes.text().catch(() => "")
+    const err = new Error(`Failed to list GitHub comments: ${listRes.status} ${text}`.trim())
+    err.status = listRes.status
+    throw err
   }
 
   const comments = await listRes.json()
@@ -371,9 +375,13 @@ export async function upsertGitHubPrComment({
       method: "PATCH",
       headers: baseHeaders,
       body: JSON.stringify({ body }),
+      signal: AbortSignal.timeout(10000),
     })
     if (!updateRes.ok) {
-      throw new Error(`Failed to update GitHub comment ${existing.id}: ${updateRes.status}`)
+      const text = await updateRes.text().catch(() => "")
+      const err = new Error(`Failed to update GitHub comment ${existing.id}: ${updateRes.status} ${text}`.trim())
+      err.status = updateRes.status
+      throw err
     }
     const updated = await updateRes.json().catch(() => ({}))
     return {
@@ -387,10 +395,14 @@ export async function upsertGitHubPrComment({
     method: "POST",
     headers: baseHeaders,
     body: JSON.stringify({ body }),
+    signal: AbortSignal.timeout(10000),
   })
 
   if (!createRes.ok) {
-    throw new Error(`Failed to create GitHub comment: ${createRes.status}`)
+    const text = await createRes.text().catch(() => "")
+    const err = new Error(`Failed to create GitHub comment: ${createRes.status} ${text}`.trim())
+    err.status = createRes.status
+    throw err
   }
 
   const created = await createRes.json()
@@ -450,6 +462,13 @@ export async function runPrGuard(options = {}) {
 
   let diffText = options.diffText
   if (diffText === undefined || diffText === null) {
+    if (baseRef && typeof baseRef === "string" && baseRef.startsWith("-")) {
+      throw new Error('Invalid git ref: refs must not start with "-"')
+    }
+    if (headRef && typeof headRef === "string" && headRef.startsWith("-")) {
+      throw new Error('Invalid git ref: refs must not start with "-"')
+    }
+
     try {
       const gitArgs = ["diff"]
       if (baseRef && headRef) {
@@ -495,17 +514,35 @@ export async function runPrGuard(options = {}) {
   let commentResult = null
 
   if (commentOnPr && prNumber && token && repo) {
-    commentResult = await upsertGitHubPrComment({
-      repo,
-      prNumber,
-      token,
-      body: commentBody,
-      githubApiUrl,
-      fetchImpl,
-    })
+    try {
+      commentResult = await upsertGitHubPrComment({
+        repo,
+        prNumber,
+        token,
+        body: commentBody,
+        githubApiUrl,
+        fetchImpl,
+      })
+    } catch (err) {
+      if (err?.status === 403) {
+        commentResult = {
+          action: "skipped",
+          status: 403,
+          reason: "forbidden_fork_token",
+        }
+        if (env.GITHUB_STEP_SUMMARY) {
+          try {
+            fs.appendFileSync(env.GITHUB_STEP_SUMMARY, commentBody + "\n")
+          } catch {}
+        }
+      } else {
+        throw err
+      }
+    }
   }
 
   return {
+    ok: true,
     namespace,
     local,
     cloud,
