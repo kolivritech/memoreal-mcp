@@ -173,7 +173,7 @@ Today: 2026-11-30
 
 ## Implementation Results
 
-- **Wave 0 (`WS-0`, `WS-1`, `WS-2`)**: Implemented `src/audit.mjs` + `test/audit.test.mjs` (`6/6` passing), `action.yml` + `src/pr-guard.mjs` + `bin/memoreal-pr-guard.mjs` + `test/pr-guard.test.mjs` (`11/11` passing), and `src/logo-png.mjs` + `assets/logo-400.png` + `llms-install.md` + `test/marketplace-assets.test.mjs` (`4/4` passing).
-- **Wave 1 (`WS-3`)**: Wired `audit` and `pr-guard` CLI subcommands into `src/server.mjs`, exposed `memoreal-pr-guard`, `action.yml`, and `llms-install.md` in `package.json`, documented both features in `README.md` with zero personal emails/phone numbers, and verified end-to-end subprocess + mock HTTP execution in `test/audit-and-pr-guard.e2e.test.mjs` (`43/43` targeted suite passing).
+- **Wave 0 (`WS-0`, `WS-1`, `WS-2`)**: Implemented `src/audit.mjs` + `test/audit.test.mjs` (`8/8` passing, including `Next.js` prose & English determiner perturbation guards), `action.yml` + `src/pr-guard.mjs` + executable `bin/memoreal-pr-guard.mjs` (`100755`) + `test/pr-guard.test.mjs` (`14/14` passing, including `AbortSignal.timeout(10000)` on all GitHub calls, `-`-prefixed git ref rejection, and HTTP `403` forked-PR graceful fallback), and `src/logo-png.mjs` + `assets/logo-400.png` + `llms-install.md` + `test/marketplace-assets.test.mjs` (`4/4` passing).
+- **Wave 1 (`WS-3`)**: Wired `audit` and `pr-guard` CLI subcommands into `src/server.mjs` (printing `res.commentBody` when run outside a PR), exposed `memoreal-pr-guard`, `action.yml`, and `llms-install.md` in `package.json`, documented both features in `README.md` with zero personal emails/phone numbers, and verified direct POSIX executable invocation + mock HTTP E2E flows in `test/audit-and-pr-guard.e2e.test.mjs` (`44/44` targeted suite passing).
 
 

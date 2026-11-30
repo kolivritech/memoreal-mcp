@@ -14,6 +14,13 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const SERVER_MJS = path.join(ROOT_DIR, 'src', 'server.mjs');
 const PR_GUARD_BIN = path.join(ROOT_DIR, 'bin', 'memoreal-pr-guard.mjs');
 
+function runPrGuardDirect(args = [], options = {}) {
+  if (process.platform !== 'win32') {
+    return execFileAsync(PR_GUARD_BIN, args, options);
+  }
+  return execFileAsync(process.execPath, [PR_GUARD_BIN, ...args], options);
+}
+
 test('CLI --help documents audit and pr-guard subcommands', () => {
   const res = spawnSync(process.execPath, [SERVER_MJS, '--help'], {
     encoding: 'utf8',
@@ -236,8 +243,8 @@ test('memoreal-pr-guard subprocess creates comment on run 1 and updates on run 2
   };
 
   try {
-    // RUN 1: Should call GET -> POST (create comment)
-    const run1 = await execFileAsync(process.execPath, [PR_GUARD_BIN], {
+    // RUN 1: Direct binary execution on POSIX (verifying 100755 mode & shebang)
+    const run1 = await runPrGuardDirect([], {
       encoding: 'utf8',
       cwd: ROOT_DIR,
       env,
@@ -249,8 +256,8 @@ test('memoreal-pr-guard subprocess creates comment on run 1 and updates on run 2
     assert.ok(comments[0].body.includes('<!-- memoreal-pr-guard -->'));
     assert.ok(comments[0].body.includes('Memoreal PR Blast-Radius & Memory Guard'));
 
-    // RUN 2: Should call GET -> PATCH (update existing comment)
-    const run2 = await execFileAsync(process.execPath, [PR_GUARD_BIN], {
+    // RUN 2: Direct binary execution on POSIX
+    const run2 = await runPrGuardDirect([], {
       encoding: 'utf8',
       cwd: ROOT_DIR,
       env,
@@ -273,4 +280,36 @@ test('memoreal-pr-guard subprocess creates comment on run 1 and updates on run 2
     server.close();
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test('pr-guard runs outside a PR without token, printing markdown report to stdout', async () => {
+  const env = {
+    ...process.env,
+    GITHUB_REPOSITORY: '',
+    GITHUB_TOKEN: '',
+    INPUT_GITHUB_TOKEN: '',
+    'INPUT_GITHUB-TOKEN': '',
+    GITHUB_EVENT_PATH: '',
+    INPUT_COMMENT_ON_PR: 'false',
+  };
+
+  // 1. Direct binary execution (verifying shebang & executable permission on POSIX)
+  const binRes = await runPrGuardDirect([], {
+    encoding: 'utf8',
+    cwd: ROOT_DIR,
+    env,
+    timeout: 15000,
+  });
+  assert.ok(binRes.stdout.includes('<!-- memoreal-pr-guard -->'));
+  assert.ok(binRes.stdout.includes('Memoreal PR Blast-Radius & Memory Guard'));
+
+  // 2. Via src/server.mjs pr-guard
+  const serverRes = await execFileAsync(process.execPath, [SERVER_MJS, 'pr-guard'], {
+    encoding: 'utf8',
+    cwd: ROOT_DIR,
+    env,
+    timeout: 15000,
+  });
+  assert.ok(serverRes.stdout.includes('<!-- memoreal-pr-guard -->'));
+  assert.ok(serverRes.stdout.includes('Memoreal PR Blast-Radius & Memory Guard'));
 });

@@ -788,8 +788,10 @@ Options:
   } else if (subCmd === 'pr-guard') {
     runPrGuard()
       .then((res) => {
-        if (res?.commentResult?.action) {
+        if (res?.commentResult?.action && res.commentResult.action !== 'skipped') {
           console.log(`PR Guard comment ${res.commentResult.action} successfully.`);
+        } else if (res?.commentBody) {
+          console.log(res.commentBody);
         }
       })
       .catch((err) => {
