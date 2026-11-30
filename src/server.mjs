@@ -30,6 +30,8 @@ import {
   deriveNamespaceCrossOs,
   sanitizeLogicalNamespace,
 } from '../bin/memoreal-ns.mjs';
+import { runCliAudit } from './audit.mjs';
+import { runPrGuard } from './pr-guard.mjs';
 
 const PACKAGE_VERSION = (() => {
   try {
@@ -744,6 +746,8 @@ Usage:
 
 Commands:
   setup, init, login    Run interactive or headless CLI onboarding wizard
+  audit [--json] [dir]  Scan repo instruction files for compaction risk & rule drift
+  pr-guard              Run GitHub PR blast-radius & memory guard
   (no command)          Start stdio Model Context Protocol (MCP) server
 
 Options:
@@ -767,6 +771,28 @@ Options:
     runCliSetupWizard({ argv: process.argv.slice(2) })
       .then((res) => {
         if (!res?.ok) process.exitCode = 1;
+      })
+      .catch((err) => {
+        console.error(err.message || String(err));
+        process.exit(1);
+      });
+  } else if (subCmd === 'audit') {
+    runCliAudit({ argv: process.argv.slice(3) })
+      .then((res) => {
+        if (!res?.ok) process.exitCode = 1;
+      })
+      .catch((err) => {
+        console.error(err.message || String(err));
+        process.exit(1);
+      });
+  } else if (subCmd === 'pr-guard') {
+    runPrGuard()
+      .then((res) => {
+        if (res?.commentResult?.action && res.commentResult.action !== 'skipped') {
+          console.log(`PR Guard comment ${res.commentResult.action} successfully.`);
+        } else if (res?.commentBody) {
+          console.log(res.commentBody);
+        }
       })
       .catch((err) => {
         console.error(err.message || String(err));

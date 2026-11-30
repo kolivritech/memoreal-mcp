@@ -6,7 +6,8 @@
   "type": "module",
   "bin": {
     "memoreal-mcp": "src/server.mjs",
-    "memoria-mcp": "src/server.mjs"
+    "memoria-mcp": "src/server.mjs",
+    "memoreal-pr-guard": "bin/memoreal-pr-guard.mjs"
   },
   "main": "./src/server.mjs",
   "files": [
@@ -29,7 +30,9 @@
     "mcp.json",
     "server.json",
     "glama.json",
-    "smithery.yaml"
+    "smithery.yaml",
+    "action.yml",
+    "llms-install.md"
   ],
   "scripts": {
     "start": "node ./src/server.mjs",
