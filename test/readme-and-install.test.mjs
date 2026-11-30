@@ -213,6 +213,31 @@ describe('Claude Code Plugin Manifest (.claude-plugin/plugin.json)', () => {
       'package.json#files must include .claude-plugin/'
     );
   });
+
+  it('ensures .cursor-plugin/plugin.json and all packaged manifests omit personal email addresses', () => {
+    const cursorPluginPath = path.join(REPO_ROOT, '.cursor-plugin', 'plugin.json');
+    assert.ok(fs.existsSync(cursorPluginPath), '.cursor-plugin/plugin.json must exist');
+    const cursorPlugin = JSON.parse(fs.readFileSync(cursorPluginPath, 'utf-8'));
+    assert.equal(cursorPlugin.author?.email, undefined);
+    assert.equal(cursorPlugin.author?.name, 'Kolivri');
+    assert.equal(cursorPlugin.author?.url, 'https://memoreal.kolivri.com');
+
+    const manifestFiles = [
+      '.cursor-plugin/plugin.json',
+      '.claude-plugin/plugin.json',
+      'manifest.json',
+      'server.json',
+      'package.json',
+      'README.md',
+    ];
+    for (const relPath of manifestFiles) {
+      const fullPath = path.join(REPO_ROOT, relPath);
+      if (fs.existsSync(fullPath)) {
+        const raw = fs.readFileSync(fullPath, 'utf-8');
+        assert.ok(!raw.includes('@kolivri.com'), `${relPath} must not contain '@kolivri.com'`);
+      }
+    }
+  });
 });
 
 describe('install.sh Execution & Security Isolation', () => {
