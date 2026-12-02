@@ -12,6 +12,19 @@ OPENCODE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 OPENCODE_JSON="$OPENCODE_DIR/opencode.json"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+LOCAL_FLAG=0
+CLOUD_FLAG=0
+for arg in "$@"; do
+  case "$arg" in
+    --local)
+      LOCAL_FLAG=1
+      ;;
+    --cloud)
+      CLOUD_FLAG=1
+      ;;
+  esac
+done
+
 is_placeholder_key() {
   local lower
   lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
@@ -33,6 +46,8 @@ has_jq() {
 # Preserve existing API key from ~/.memoreal/config.env or ~/.memoria/config.env
 EXISTING_API_KEY=""
 EXISTING_API_URL=""
+EXISTING_URL=""
+EXISTING_LOCAL_ONLY=""
 for cfg in "$CONFIG_ENV" "$LEGACY_CONFIG_ENV"; do
   if [ -f "$cfg" ]; then
     if [ -z "$EXISTING_API_KEY" ]; then
@@ -42,10 +57,29 @@ for cfg in "$CONFIG_ENV" "$LEGACY_CONFIG_ENV"; do
       fi
     fi
     if [ -z "$EXISTING_API_URL" ]; then
-      EXISTING_API_URL="$(grep -E '^(MEMOREAL_API_URL|MEMORIA_API_URL|MEMOREAL_URL|MEMORIA_URL)=' "$cfg" 2>/dev/null | tail -n 1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)"
+      EXISTING_API_URL="$(grep -E '^(MEMOREAL_API_URL|MEMORIA_API_URL)=' "$cfg" 2>/dev/null | tail -n 1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)"
+      if [ -z "$EXISTING_API_URL" ]; then
+        EXISTING_API_URL="$(grep -E '^(MEMOREAL_URL|MEMORIA_URL)=' "$cfg" 2>/dev/null | tail -n 1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)"
+      fi
+    fi
+    if [ -z "$EXISTING_URL" ]; then
+      EXISTING_URL="$(grep -E '^(MEMOREAL_URL|MEMORIA_URL)=' "$cfg" 2>/dev/null | tail -n 1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)"
+    fi
+    if [ -z "$EXISTING_LOCAL_ONLY" ]; then
+      EXISTING_LOCAL_ONLY="$(grep -E '^(MEMOREAL_LOCAL_ONLY|MEMORIA_LOCAL_ONLY)=' "$cfg" 2>/dev/null | tail -n 1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)"
     fi
   fi
 done
+
+ENV_MEMOREAL_URL="${MEMOREAL_URL:-${MEMORIA_URL:-}}"
+ENV_MEMOREAL_API_URL="${MEMOREAL_API_URL:-${MEMORIA_API_URL:-}}"
+
+LOCAL_ONLY_MODE="0"
+if [ "$CLOUD_FLAG" = "1" ] || [ "${MEMOREAL_LOCAL_ONLY:-}" = "0" ] || [ "${MEMORIA_LOCAL_ONLY:-}" = "0" ]; then
+  LOCAL_ONLY_MODE="0"
+elif [ "$LOCAL_FLAG" = "1" ] || [ "${MEMOREAL_LOCAL_ONLY:-}" = "1" ] || [ "${MEMORIA_LOCAL_ONLY:-}" = "1" ] || [ "${MEMOREAL_LOCAL_ONLY:-}" = "true" ] || [ "${MEMORIA_LOCAL_ONLY:-}" = "true" ] || [ "$EXISTING_LOCAL_ONLY" = "1" ] || [ "$EXISTING_LOCAL_ONLY" = "true" ]; then
+  LOCAL_ONLY_MODE="1"
+fi
 
 # Memoreal Cloud MCP and HTTP API endpoints:
 MEMOREAL_URL="${MEMOREAL_URL:-${MEMORIA_URL:-https://memoreal.kolivri.com/v1/mcp}}"
@@ -53,6 +87,40 @@ DEFAULT_API_URL="${MEMOREAL_URL%/v1/mcp}"
 DEFAULT_API_URL="${DEFAULT_API_URL%/}"
 MEMOREAL_API_URL="${MEMOREAL_API_URL:-${MEMORIA_API_URL:-${EXISTING_API_URL:-$DEFAULT_API_URL}}}"
 MEMOREAL_API_KEY="${MEMOREAL_API_KEY:-${MEMORIA_API_KEY:-${MEMOREAL_KEY:-${MEMORIA_KEY:-$EXISTING_API_KEY}}}}"
+
+is_local_url() {
+  case "$1" in
+    http://localhost*|http://127.0.0.1*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+if [ "$LOCAL_ONLY_MODE" = "1" ]; then
+  if [ -n "$ENV_MEMOREAL_API_URL" ]; then
+    MEMOREAL_API_URL="${ENV_MEMOREAL_API_URL%/}"
+    MEMOREAL_URL="${ENV_MEMOREAL_URL:-$MEMOREAL_API_URL/v1/mcp}"
+  elif [ -n "$ENV_MEMOREAL_URL" ]; then
+    MEMOREAL_URL="$ENV_MEMOREAL_URL"
+    MEMOREAL_API_URL="${MEMOREAL_URL%/v1/mcp}"
+    MEMOREAL_API_URL="${MEMOREAL_API_URL%/}"
+  elif [ -n "$EXISTING_URL" ] && is_local_url "$EXISTING_URL"; then
+    MEMOREAL_URL="$EXISTING_URL"
+    if [ -n "$EXISTING_API_URL" ] && is_local_url "$EXISTING_API_URL"; then
+      MEMOREAL_API_URL="${EXISTING_API_URL%/v1/mcp}"
+      MEMOREAL_API_URL="${MEMOREAL_API_URL%/}"
+    else
+      MEMOREAL_API_URL="${MEMOREAL_URL%/v1/mcp}"
+      MEMOREAL_API_URL="${MEMOREAL_API_URL%/}"
+    fi
+  elif [ -n "$EXISTING_API_URL" ] && is_local_url "$EXISTING_API_URL"; then
+    MEMOREAL_API_URL="${EXISTING_API_URL%/v1/mcp}"
+    MEMOREAL_API_URL="${MEMOREAL_API_URL%/}"
+    MEMOREAL_URL="$MEMOREAL_API_URL/v1/mcp"
+  else
+    MEMOREAL_URL="http://127.0.0.1:3000/v1/mcp"
+    MEMOREAL_API_URL="http://127.0.0.1:3000"
+  fi
+fi
 
 # Validate URLs (require HTTPS for all remote hosts; allow HTTP only on local loopback for tests)
 validate_url() {
@@ -84,7 +152,7 @@ if [ -n "$MEMOREAL_API_KEY" ]; then
 fi
 
 # Interactive 3-Option TTY Setup Wizard
-if [ -t 0 ] && [ -t 1 ] && [ "${MEMOREAL_NONINTERACTIVE:-0}" != "1" ] && [ "${MEMORIA_NONINTERACTIVE:-0}" != "1" ] && [ -z "$MEMOREAL_API_KEY" ]; then
+if [ "$LOCAL_ONLY_MODE" != "1" ] && [ -t 0 ] && [ -t 1 ] && [ "${MEMOREAL_NONINTERACTIVE:-0}" != "1" ] && [ "${MEMORIA_NONINTERACTIVE:-0}" != "1" ] && [ -z "$MEMOREAL_API_KEY" ]; then
   echo ""
   echo "Memoreal Cloud Authentication"
   echo "----------------------------"
@@ -257,10 +325,17 @@ MEMORIA_API_KEY="$MEMOREAL_API_KEY"
 echo "Memoreal - Claude Code & OpenCode Cloud Plugin"
 echo "=============================================="
 echo ""
-echo "Cloud API:  $MEMOREAL_API_URL"
-echo "Cloud MCP:  $MEMOREAL_URL"
+if [ "$LOCAL_ONLY_MODE" = "1" ]; then
+  echo "Local API:  $MEMOREAL_API_URL (Local-Only Engine Mode)"
+  echo "Local MCP:  $MEMOREAL_URL"
+else
+  echo "Cloud API:  $MEMOREAL_API_URL"
+  echo "Cloud MCP:  $MEMOREAL_URL"
+fi
 if [ -n "$MEMOREAL_API_KEY" ]; then
   echo "API Key:    (configured — saved to config.env, mode 0600)"
+elif [ "$LOCAL_ONLY_MODE" = "1" ]; then
+  echo "API Key:    (not required in Local-Only Engine Mode)"
 else
   echo "API Key:    (not set — In-Chat Setup Wizard will run in Claude Code / OpenCode)"
 fi
@@ -284,6 +359,9 @@ fi
 printf 'MEMOREAL_URL="%s"\nMEMOREAL_API_URL="%s"\nMEMOREAL_API_KEY="%s"\nMEMORIA_URL="%s"\nMEMORIA_API_URL="%s"\nMEMORIA_API_KEY="%s"\n' \
   "$MEMOREAL_URL" "$MEMOREAL_API_URL" "$MEMOREAL_API_KEY" \
   "$MEMORIA_URL" "$MEMORIA_API_URL" "$MEMORIA_API_KEY" > "$CONFIG_ENV"
+if [ "$LOCAL_ONLY_MODE" = "1" ]; then
+  printf 'MEMOREAL_LOCAL_ONLY="1"\nMEMORIA_LOCAL_ONLY="1"\n' >> "$CONFIG_ENV"
+fi
 chmod 600 "$CONFIG_ENV" 2>/dev/null || true
 if [ ! -L "$LEGACY_CONFIG_ENV" ] && [ "$LEGACY_CONFIG_ENV" != "$CONFIG_ENV" ]; then
   mkdir -p "$MEMORIA_DIR" 2>/dev/null || true
@@ -785,7 +863,11 @@ echo "  Config:    $CONFIG_ENV (fallback: $LEGACY_CONFIG_ENV)"
 echo "  Hooks:     $SETTINGS_JSON & $OPENCODE_DIR/plugins/memoreal-hooks.js"
 echo "  Commands:  /memoreal-connect, /memoreal-sync, /memoreal-sync-code, /memoreal-wrap-up, /memoreal-doctor (aliases: /memoria-*)"
 if [ -z "$MEMOREAL_API_KEY" ]; then
-  echo "  Wizard:    Unregistered — run /memoreal-connect or click the In-Chat Setup Wizard to activate 1,000 free calls"
+  if [ "$LOCAL_ONLY_MODE" = "1" ]; then
+    echo "  Local Mode: Connected to local engine ($MEMOREAL_API_URL) — zero Cloud sign-in required"
+  else
+    echo "  Wizard:    Unregistered — run /memoreal-connect or click the In-Chat Setup Wizard to activate 1,000 free calls"
+  fi
 fi
 echo ""
 echo "Restart your AI coding client to activate."

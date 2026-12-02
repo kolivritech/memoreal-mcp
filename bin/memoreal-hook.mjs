@@ -76,6 +76,20 @@ export function resolveCloudConfig(customHome) {
     }
   }
 
+  const isForceUnregistered = process.env.MEMOREAL_FORCE_UNREGISTERED === "1" || process.env.MEMORIA_FORCE_UNREGISTERED === "1"
+  const localOnly = !isForceUnregistered && (
+    process.env.MEMOREAL_LOCAL_ONLY === "1" ||
+    process.env.MEMORIA_LOCAL_ONLY === "1" ||
+    process.env.MEMOREAL_LOCAL_ONLY === "true" ||
+    process.env.MEMORIA_LOCAL_ONLY === "true" ||
+    (!isExplicitEmptyAmbientKey && (
+      fileVars.MEMOREAL_LOCAL_ONLY === "1" ||
+      fileVars.MEMORIA_LOCAL_ONLY === "1" ||
+      fileVars.MEMOREAL_LOCAL_ONLY === "true" ||
+      fileVars.MEMORIA_LOCAL_ONLY === "true"
+    ))
+  )
+
   const rawUrl =
     process.env.MEMOREAL_API_URL ||
     process.env.MEMORIA_API_URL ||
@@ -83,16 +97,16 @@ export function resolveCloudConfig(customHome) {
     process.env.MEMOREAL_URL ||
     process.env.MEMORIA_URL ||
     (!isExplicitEmptyAmbientKey ? (fileVars.MEMOREAL_URL || fileVars.MEMORIA_URL) : "") ||
-    "https://memoreal.kolivri.com"
+    (localOnly ? "http://127.0.0.1:3000" : "https://memoreal.kolivri.com")
 
   const candidateUrl = rawUrl.replace(/\/v1\/mcp\/?$/, "").replace(/\/+$/, "")
   const isSafeUrl =
     /^https:\/\/[A-Za-z0-9._:-]+(\/[A-Za-z0-9._/-]*)?$/.test(candidateUrl) ||
     /^http:\/\/(localhost|127\.0\.0\.1)(:[0-9]+)?(\/[A-Za-z0-9._/-]*)?$/.test(candidateUrl)
-  const apiUrl = isSafeUrl ? candidateUrl : "https://memoreal.kolivri.com"
+  const apiUrl = isSafeUrl ? candidateUrl : (localOnly ? "http://127.0.0.1:3000" : "https://memoreal.kolivri.com")
 
-  if (process.env.MEMOREAL_FORCE_UNREGISTERED === "1" || process.env.MEMORIA_FORCE_UNREGISTERED === "1") {
-    return { apiUrl, apiKey: "", baseHome }
+  if (isForceUnregistered) {
+    return { apiUrl, apiKey: "", localOnly: false, baseHome }
   }
 
   const envCandidates = [
@@ -133,7 +147,7 @@ export function resolveCloudConfig(customHome) {
     apiKey = ""
   }
 
-  return { apiUrl, apiKey, baseHome }
+  return { apiUrl, apiKey, localOnly, baseHome }
 }
 
 const WIZARD_PROMPT =
@@ -205,9 +219,9 @@ async function runHook() {
     matcher = arg1
   }
 
-  const { apiUrl, apiKey, baseHome } = resolveCloudConfig()
+  const { apiUrl, apiKey, localOnly, baseHome } = resolveCloudConfig()
 
-  if (!apiKey) {
+  if (!apiKey && !localOnly) {
     if (eventName === "SessionStart") {
       console.log(WIZARD_PROMPT)
     }
@@ -227,7 +241,7 @@ async function runHook() {
     }
 
     const authHeaders = {
-      Authorization: `Bearer ${apiKey}`,
+      ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
       "X-Memoreal-Client-Version": MEMOREAL_CLIENT_VERSION,
       "User-Agent": `@kolivri/memoreal-mcp/${MEMOREAL_CLIENT_VERSION}`,
     }
@@ -244,7 +258,11 @@ async function runHook() {
         signal: AbortSignal.timeout(2500),
       })
       if (healthRes.status === 401) {
-        console.log(WIZARD_PROMPT)
+        if (!localOnly) {
+          console.log(WIZARD_PROMPT)
+        } else {
+          console.log(`[memoreal-session-start] namespace=${ns}. Health: 401.`)
+        }
         process.exit(0)
       }
       if (!healthRes.ok) {
@@ -260,7 +278,11 @@ async function runHook() {
           signal: AbortSignal.timeout(2500),
         })
         if (ctxRes.status === 401) {
-          console.log(WIZARD_PROMPT)
+          if (!localOnly) {
+            console.log(WIZARD_PROMPT)
+          } else {
+            console.log(`[memoreal-session-start] namespace=${ns}. Context: 401.`)
+          }
           process.exit(0)
         }
         if (!ctxRes.ok) {

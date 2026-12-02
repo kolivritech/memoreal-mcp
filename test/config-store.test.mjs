@@ -22,6 +22,9 @@ import {
   saveMemorealConfig,
   configureDetectedIdes,
   provisionMemorealAgentAssets,
+  DEFAULT_LOCAL_API_URL,
+  isLocalLoopbackUrl,
+  isLocalOnlyMode,
 } from '../src/config-store.mjs';
 
 describe('config-store', () => {
@@ -221,6 +224,54 @@ describe('config-store', () => {
         'http://127.0.0.1'
       );
     });
+
+    it('normalizes mcp.memoreal.kolivri.com URLs with /v1/mcp, /mcp, and bare root', () => {
+      assert.equal(
+        normalizeApiUrl('https://mcp.memoreal.kolivri.com/v1/mcp'),
+        'https://mcp.memoreal.kolivri.com'
+      );
+      assert.equal(
+        normalizeApiUrl('https://mcp.memoreal.kolivri.com/v1/mcp/'),
+        'https://mcp.memoreal.kolivri.com'
+      );
+      assert.equal(
+        normalizeApiUrl('https://mcp.memoreal.kolivri.com/mcp'),
+        'https://mcp.memoreal.kolivri.com'
+      );
+      assert.equal(
+        normalizeApiUrl('https://mcp.memoreal.kolivri.com/mcp/'),
+        'https://mcp.memoreal.kolivri.com'
+      );
+      assert.equal(
+        normalizeApiUrl('https://mcp.memoreal.kolivri.com'),
+        'https://mcp.memoreal.kolivri.com'
+      );
+      assert.equal(
+        normalizeApiUrl('https://mcp.memoreal.kolivri.com/'),
+        'https://mcp.memoreal.kolivri.com'
+      );
+    });
+  });
+
+  describe('isLocalLoopbackUrl', () => {
+    it('returns true for loopback URLs and false for cloud URLs', () => {
+      assert.equal(isLocalLoopbackUrl('http://127.0.0.1:3000'), true);
+      assert.equal(isLocalLoopbackUrl('http://127.0.0.1:3000/v1/mcp'), true);
+      assert.equal(isLocalLoopbackUrl('http://127.0.0.1:3000/mcp'), true);
+      assert.equal(isLocalLoopbackUrl('http://localhost:3000/v1/mcp'), true);
+      assert.equal(isLocalLoopbackUrl('http://localhost:8080'), true);
+      assert.equal(isLocalLoopbackUrl('http://localhost'), true);
+      assert.equal(isLocalLoopbackUrl('http://127.0.0.1'), true);
+
+      assert.equal(isLocalLoopbackUrl('https://memoreal.kolivri.com'), false);
+      assert.equal(isLocalLoopbackUrl('https://mcp.memoreal.kolivri.com'), false);
+      assert.equal(isLocalLoopbackUrl('https://memoreal.kolivri.com/v1/mcp'), false);
+      assert.equal(isLocalLoopbackUrl('https://mcp.memoreal.kolivri.com/v1/mcp'), false);
+      assert.equal(isLocalLoopbackUrl('http://example.com'), false);
+      assert.equal(isLocalLoopbackUrl(''), false);
+      assert.equal(isLocalLoopbackUrl(null), false);
+      assert.equal(isLocalLoopbackUrl(undefined), false);
+    });
   });
 
   describe('parseConfigEnv', () => {
@@ -404,6 +455,65 @@ describe('config-store', () => {
         }),
         'https://env.url'
       );
+      assert.equal(
+        resolveEffectiveApiUrl(undefined, { env: {} }),
+        'https://memoreal.kolivri.com'
+      );
+    });
+  });
+
+  describe('isLocalOnlyMode & resolveEffectiveApiUrl in local mode', () => {
+    it('DEFAULT_LOCAL_API_URL is http://127.0.0.1:3000', () => {
+      assert.equal(DEFAULT_LOCAL_API_URL, 'http://127.0.0.1:3000');
+    });
+
+    it('honors options.localOnly boolean override', () => {
+      assert.equal(isLocalOnlyMode({ localOnly: true }), true);
+      assert.equal(isLocalOnlyMode({ localOnly: false }), false);
+      assert.equal(isLocalOnlyMode({ localOnly: false, env: { MEMOREAL_LOCAL_ONLY: '1' } }), false);
+      assert.equal(isLocalOnlyMode({ localOnly: true, env: { MEMOREAL_LOCAL_ONLY: '0' } }), true);
+    });
+
+    it('honors MEMOREAL_LOCAL_ONLY and MEMORIA_LOCAL_ONLY in env', () => {
+      assert.equal(isLocalOnlyMode({ env: { MEMOREAL_LOCAL_ONLY: '1' } }), true);
+      assert.equal(isLocalOnlyMode({ env: { MEMORIA_LOCAL_ONLY: '1' } }), true);
+      assert.equal(isLocalOnlyMode({ env: { MEMOREAL_LOCAL_ONLY: 'true' } }), true);
+      assert.equal(isLocalOnlyMode({ env: { MEMORIA_LOCAL_ONLY: 'true' } }), true);
+      assert.equal(isLocalOnlyMode({ env: { MEMOREAL_LOCAL_ONLY: '0' } }), false);
+      assert.equal(isLocalOnlyMode({ env: { MEMORIA_LOCAL_ONLY: '0' } }), false);
+      assert.equal(isLocalOnlyMode({ env: { MEMOREAL_LOCAL_ONLY: 'false' } }), false);
+      assert.equal(isLocalOnlyMode({ env: {} }), false);
+    });
+
+    it('reads MEMOREAL_LOCAL_ONLY / MEMORIA_LOCAL_ONLY from saved config.env', () => {
+      const memoriaDir = path.join(tmpDir, '.memoria');
+      fs.mkdirSync(memoriaDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(memoriaDir, 'config.env'),
+        'MEMORIA_LOCAL_ONLY="1"\n'
+      );
+
+      assert.equal(isLocalOnlyMode({ homeDir: tmpDir }), true);
+      assert.equal(
+        resolveEffectiveApiUrl(undefined, { homeDir: tmpDir }),
+        'http://127.0.0.1:3000'
+      );
+    });
+
+    it('resolveEffectiveApiUrl resolves http://127.0.0.1:3000 in local-only mode, defaulting to https://memoreal.kolivri.com otherwise', () => {
+      // With MEMOREAL_LOCAL_ONLY=1
+      assert.equal(
+        resolveEffectiveApiUrl(undefined, { env: { MEMOREAL_LOCAL_ONLY: '1' } }),
+        'http://127.0.0.1:3000'
+      );
+      // Saved local apiUrl takes precedence over default local URL
+      assert.equal(
+        resolveEffectiveApiUrl(undefined, {
+          env: { MEMOREAL_LOCAL_ONLY: '1', MEMOREAL_API_URL: 'http://127.0.0.1:9000' },
+        }),
+        'http://127.0.0.1:9000'
+      );
+      // Without local-only mode, defaults to cloud URL
       assert.equal(
         resolveEffectiveApiUrl(undefined, { env: {} }),
         'https://memoreal.kolivri.com'
@@ -735,6 +845,86 @@ describe('config-store', () => {
         parsed.mcp.memoreal.environment.MEMOREAL_API_KEY,
         'mem_dev_local_key'
       );
+    });
+
+    it('preserves existing local memoria entries in opencode.json and .cursor/mcp.json without overwriting them', () => {
+      // 1. Setup opencode.json with existing local memoria entry
+      const opencodeDir = path.join(tmpDir, '.config', 'opencode');
+      fs.mkdirSync(opencodeDir, { recursive: true });
+      const opencodeJsonPath = path.join(opencodeDir, 'opencode.json');
+      fs.writeFileSync(
+        opencodeJsonPath,
+        JSON.stringify({
+          $schema: 'https://opencode.ai/config.json',
+          mcp: {
+            memoria: {
+              type: 'remote',
+              url: 'http://localhost:3000/v1/mcp',
+            },
+          },
+        })
+      );
+
+      // 2. Setup .cursor/mcp.json with existing local memoria entry
+      const cursorDir = path.join(tmpDir, '.cursor');
+      fs.mkdirSync(cursorDir, { recursive: true });
+      const cursorJsonPath = path.join(cursorDir, 'mcp.json');
+      fs.writeFileSync(
+        cursorJsonPath,
+        JSON.stringify({
+          mcpServers: {
+            memoria: {
+              type: 'http',
+              url: 'http://localhost:3000/v1/mcp',
+            },
+          },
+        })
+      );
+
+      // Run configureDetectedIdes configuring Cloud memoreal
+      const res = configureDetectedIdes({
+        apiKey: 'mem_dev_cloud_123',
+        apiUrl: 'https://mcp.memoreal.kolivri.com',
+        homeDir: tmpDir,
+      });
+
+      // Verify OpenCode: memoreal configured with cloud URL and auth header, memoria preserved untouched
+      const updatedOpencode = JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf8'));
+      assert.equal(updatedOpencode.mcp.memoria.type, 'remote');
+      assert.equal(updatedOpencode.mcp.memoria.url, 'http://localhost:3000/v1/mcp');
+      assert.equal(updatedOpencode.mcp.memoreal.type, 'remote');
+      assert.equal(updatedOpencode.mcp.memoreal.url, 'https://mcp.memoreal.kolivri.com/v1/mcp');
+      assert.deepEqual(updatedOpencode.mcp.memoreal.headers, {
+        Authorization: 'Bearer mem_dev_cloud_123',
+      });
+
+      // Verify Cursor: memoreal configured with cloud URL and auth header, memoria preserved untouched
+      const updatedCursor = JSON.parse(fs.readFileSync(cursorJsonPath, 'utf8'));
+      assert.equal(updatedCursor.mcpServers.memoria.type, 'http');
+      assert.equal(updatedCursor.mcpServers.memoria.url, 'http://localhost:3000/v1/mcp');
+      assert.equal(updatedCursor.mcpServers.memoreal.type, 'http');
+      assert.equal(updatedCursor.mcpServers.memoreal.url, 'https://mcp.memoreal.kolivri.com/v1/mcp');
+      assert.deepEqual(updatedCursor.mcpServers.memoreal.headers, {
+        Authorization: 'Bearer mem_dev_cloud_123',
+      });
+    });
+
+    it('configures memoreal to local loopback without Authorization header when MEMOREAL_LOCAL_ONLY=1 and cleanKey is empty', () => {
+      const cursorDir = path.join(tmpDir, '.cursor');
+      fs.mkdirSync(cursorDir, { recursive: true });
+
+      const env = { MEMOREAL_LOCAL_ONLY: '1' };
+      configureDetectedIdes({
+        homeDir: tmpDir,
+        env,
+      });
+
+      const cursorJson = JSON.parse(
+        fs.readFileSync(path.join(cursorDir, 'mcp.json'), 'utf8')
+      );
+      assert.equal(cursorJson.mcpServers.memoreal.type, 'http');
+      assert.equal(cursorJson.mcpServers.memoreal.url, 'http://127.0.0.1:3000/v1/mcp');
+      assert.equal(cursorJson.mcpServers.memoreal.headers, undefined);
     });
 
     it('merges into Cursor, Windsurf, VS Code, and Claude Desktop when directories exist', () => {

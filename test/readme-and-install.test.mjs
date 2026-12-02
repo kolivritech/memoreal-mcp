@@ -851,4 +851,108 @@ sys.stdout.write(json.dumps({
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }
   });
+
+  it('install.sh --local provisions loopback endpoints without API key prompt, persists MEMOREAL_LOCAL_ONLY="1", and preserves settings on re-run', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-install-local-'));
+    try {
+      const result = spawnSync('bash', [installShPath, '--local'], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(result.status, 0, `install.sh --local failed:\n${result.stderr}`);
+
+      const cfgPath = path.join(tmpHome, '.memoreal', 'config.env');
+      const legacyCfgPath = path.join(tmpHome, '.memoria', 'config.env');
+      assert.ok(fs.existsSync(cfgPath));
+      assert.ok(fs.existsSync(legacyCfgPath));
+      assert.equal(fs.statSync(cfgPath).mode & 0o777, 0o600);
+
+      const cfgText = fs.readFileSync(cfgPath, 'utf-8');
+      assert.match(cfgText, /MEMOREAL_LOCAL_ONLY="1"/);
+      assert.match(cfgText, /MEMORIA_LOCAL_ONLY="1"/);
+      assert.match(cfgText, /MEMOREAL_URL="http:\/\/127\.0\.0\.1:3000\/v1\/mcp"/);
+      assert.match(cfgText, /MEMOREAL_API_URL="http:\/\/127\.0\.0\.1:3000"/);
+
+      const opencodeJsonPath = path.join(tmpHome, '.config', 'opencode', 'opencode.json');
+      assert.ok(fs.existsSync(opencodeJsonPath));
+      const opencodeJson = JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf-8'));
+      assert.equal(opencodeJson.mcp.memoreal.url, 'http://127.0.0.1:3000/v1/mcp');
+      assert.equal(opencodeJson.mcp.memoreal.headers, undefined);
+
+      const cursorJsonPath = path.join(tmpHome, '.cursor', 'mcp.json');
+      assert.ok(fs.existsSync(cursorJsonPath));
+      const cursorJson = JSON.parse(fs.readFileSync(cursorJsonPath, 'utf-8'));
+      assert.equal(cursorJson.mcpServers.memoreal.url, 'http://127.0.0.1:3000/v1/mcp');
+      assert.equal(cursorJson.mcpServers.memoreal.headers, undefined);
+
+      // Re-run without flags or env vars should preserve MEMOREAL_LOCAL_ONLY and local URL
+      const rerunResult = spawnSync('bash', [installShPath], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(rerunResult.status, 0, `rerun failed:\n${rerunResult.stderr}`);
+      const rerunCfgText = fs.readFileSync(cfgPath, 'utf-8');
+      assert.match(rerunCfgText, /MEMOREAL_LOCAL_ONLY="1"/);
+      assert.match(rerunCfgText, /MEMOREAL_URL="http:\/\/127\.0\.0\.1:3000\/v1\/mcp"/);
+
+      // Explicit --cloud switch restores cloud endpoints
+      const cloudResult = spawnSync('bash', [installShPath, '--cloud'], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(cloudResult.status, 0, `--cloud failed:\n${cloudResult.stderr}`);
+      const cloudCfgText = fs.readFileSync(cfgPath, 'utf-8');
+      assert.ok(!cloudCfgText.includes('MEMOREAL_LOCAL_ONLY="1"'));
+      assert.match(cloudCfgText, /MEMOREAL_URL="https:\/\/memoreal\.kolivri\.com\/v1\/mcp"/);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Repository Security & Supply-Chain Hardening', () => {
+  it('SECURITY.md exists, specifies supported version 1.1.x, 0600 mode guarantee, and private vulnerability URL with zero PII', () => {
+    const secPath = path.join(REPO_ROOT, 'SECURITY.md');
+    assert.ok(fs.existsSync(secPath), 'SECURITY.md must exist');
+    const content = fs.readFileSync(secPath, 'utf-8');
+    assert.match(content, /1\.1\.x/);
+    assert.match(content, /0600/);
+    assert.match(content, /https:\/\/github\.com\/kolivritech\/memoreal-mcp\/security\/advisories\/new/);
+    assert.ok(!content.includes('054-787-5670'), 'SECURITY.md must not include WhatsApp phone number');
+    assert.ok(!content.includes('@kolivri.com'), 'SECURITY.md must not include personal email');
+  });
+
+  it('.github/dependabot.yml exists and configures weekly updates for npm and github-actions', () => {
+    const depPath = path.join(REPO_ROOT, '.github', 'dependabot.yml');
+    assert.ok(fs.existsSync(depPath), '.github/dependabot.yml must exist');
+    const content = fs.readFileSync(depPath, 'utf-8');
+    assert.match(content, /version:\s*2/);
+    assert.match(content, /package-ecosystem:\s*["']?npm["']?/);
+    assert.match(content, /package-ecosystem:\s*["']?github-actions["']?/);
+    assert.match(content, /interval:\s*["']?weekly["']?/);
+  });
+
+  it('.github/workflows/ci.yml pins actions/checkout and actions/setup-node to 40-character commit SHAs', () => {
+    const ciPath = path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml');
+    assert.ok(fs.existsSync(ciPath), '.github/workflows/ci.yml must exist');
+    const content = fs.readFileSync(ciPath, 'utf-8');
+    assert.match(content, /uses:\s*actions\/checkout@11d5960a326750d5838078e36cf38b85af677262/);
+    assert.match(content, /uses:\s*actions\/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020/);
+    assert.match(content, /permissions:\s*\n\s*contents:\s*read/);
+  });
 });

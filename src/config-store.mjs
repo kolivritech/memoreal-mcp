@@ -188,6 +188,8 @@ for (const entry of HARNESS_REGISTRY) {
   HARNESS_REGISTRY[entry.id] = entry;
 }
 
+export const DEFAULT_LOCAL_API_URL = 'http://127.0.0.1:3000';
+
 export function normalizeApiUrl(raw) {
   if (typeof raw !== 'string') return '';
   let url = raw.trim();
@@ -195,7 +197,7 @@ export function normalizeApiUrl(raw) {
     url = url.slice(1, -1).trim();
   }
   if (!url) return '';
-  url = url.replace(/\/v1\/mcp\/?$/i, '');
+  url = url.replace(/\/(?:v1\/)?mcp(?:\/+)?$/i, '');
   url = url.replace(/\/+$/, '');
   if (!url) return '';
 
@@ -211,6 +213,11 @@ export function normalizeApiUrl(raw) {
   }
 
   return url;
+}
+
+export function isLocalLoopbackUrl(raw) {
+  const norm = normalizeApiUrl(raw);
+  return /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(norm);
 }
 
 export function parseConfigEnv(content) {
@@ -274,8 +281,13 @@ export function readSavedMemorealConfig(options = {}) {
           parsed.MEMORIA_URL ||
           '';
         const apiUrl = normalizeApiUrl(rawUrl);
-        const entry = { apiKey, apiUrl, configPath: candidate };
-        if (apiKey) {
+        const localOnly =
+          parsed.MEMOREAL_LOCAL_ONLY === '1' ||
+          parsed.MEMORIA_LOCAL_ONLY === '1' ||
+          parsed.MEMOREAL_LOCAL_ONLY === 'true' ||
+          parsed.MEMORIA_LOCAL_ONLY === 'true';
+        const entry = { apiKey, apiUrl, localOnly, configPath: candidate };
+        if (apiKey || localOnly) {
           return entry;
         }
         if (!firstFound) {
@@ -287,7 +299,39 @@ export function readSavedMemorealConfig(options = {}) {
     }
   }
 
-  return firstFound || { apiKey: '', apiUrl: '', configPath: null };
+  return firstFound || { apiKey: '', apiUrl: '', localOnly: false, configPath: null };
+}
+
+export function isLocalOnlyMode(options = {}) {
+  const env = options.env || process.env;
+
+  if (options.localOnly === true) return true;
+  if (options.localOnly === false) return false;
+
+  if (
+    env.MEMOREAL_LOCAL_ONLY === '1' ||
+    env.MEMORIA_LOCAL_ONLY === '1' ||
+    env.MEMOREAL_LOCAL_ONLY === 'true' ||
+    env.MEMORIA_LOCAL_ONLY === 'true'
+  ) {
+    return true;
+  }
+
+  if (
+    env.MEMOREAL_LOCAL_ONLY === '0' ||
+    env.MEMORIA_LOCAL_ONLY === '0' ||
+    env.MEMOREAL_LOCAL_ONLY === 'false' ||
+    env.MEMORIA_LOCAL_ONLY === 'false'
+  ) {
+    return false;
+  }
+
+  if (options.disableConfigFileFallback !== true) {
+    const saved = readSavedMemorealConfig(options);
+    return Boolean(saved.localOnly);
+  }
+
+  return false;
 }
 
 export function resolveEffectiveApiKey(overrideKey, options = {}) {
@@ -351,8 +395,14 @@ export function resolveEffectiveApiUrl(overrideUrl, options = {}) {
   if (options.disableConfigFileFallback !== true && !isExplicitEmptyAmbientKey) {
     const saved = readSavedMemorealConfig(options);
     if (saved.apiUrl) {
-      return saved.apiUrl;
+      if (!isLocalOnlyMode(options) || isLocalLoopbackUrl(saved.apiUrl)) {
+        return saved.apiUrl;
+      }
     }
+  }
+
+  if (isLocalOnlyMode(options)) {
+    return DEFAULT_LOCAL_API_URL;
   }
 
   return 'https://memoreal.kolivri.com';
@@ -449,7 +499,8 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     codexDir,
   } = osPaths;
   const isWin = (platform || process.platform) === 'win32';
-  const cleanUrl = resolveEffectiveApiUrl(apiUrl, { homeDir: resolvedHome, env });
+  const localOnly = isLocalOnlyMode({ homeDir: resolvedHome, env });
+  const cleanUrl = resolveEffectiveApiUrl(apiUrl, { homeDir: resolvedHome, env, localOnly });
   const mcpUrl = cleanUrl.endsWith('/v1/mcp') ? cleanUrl : `${cleanUrl}/v1/mcp`;
 
   const updated = [];
@@ -494,6 +545,18 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     const config = parsed || { mcpServers: {} };
     config.mcpServers = config.mcpServers || {};
 
+    const existingMemoria = config.mcpServers.memoria;
+    if (existingMemoria) {
+      const isLocalMemoria =
+        isLocalLoopbackUrl(existingMemoria.url) ||
+        (typeof existingMemoria.command === 'string' && existingMemoria.command.includes('.memoria/bin/memoria')) ||
+        (Array.isArray(existingMemoria.args) &&
+          existingMemoria.args.some((a) => typeof a === 'string' && a.includes('.memoria/bin/memoria')));
+      if (isLocalMemoria) {
+        config.mcpServers.memoria = existingMemoria;
+      }
+    }
+
     const existing = config.mcpServers.memoreal;
     if (existing && (existing.command || existing.type === 'stdio' || (!existing.type && existing.command))) {
       config.mcpServers.memoreal.env = config.mcpServers.memoreal.env || {};
@@ -513,6 +576,9 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
         ...(existing || {}),
         ...memorealEntry,
       };
+      if (!cleanKey && config.mcpServers.memoreal.headers) {
+        delete config.mcpServers.memoreal.headers;
+      }
     }
     writeIdeJson(filePath, config, isCreate);
   }
@@ -553,6 +619,28 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     config.servers = config.servers || {};
     config.mcpServers = config.mcpServers || {};
 
+    const existingMemoriaServers = config.servers.memoria;
+    if (existingMemoriaServers) {
+      const isLocalMemoria =
+        isLocalLoopbackUrl(existingMemoriaServers.url) ||
+        (typeof existingMemoriaServers.command === 'string' && existingMemoriaServers.command.includes('.memoria/bin/memoria'));
+      if (isLocalMemoria) {
+        config.servers.memoria = existingMemoriaServers;
+      }
+    }
+
+    const existingMemoriaMcp = config.mcpServers.memoria;
+    if (existingMemoriaMcp) {
+      const isLocalMemoria =
+        isLocalLoopbackUrl(existingMemoriaMcp.url) ||
+        (typeof existingMemoriaMcp.command === 'string' && existingMemoriaMcp.command.includes('.memoria/bin/memoria')) ||
+        (Array.isArray(existingMemoriaMcp.args) &&
+          existingMemoriaMcp.args.some((a) => typeof a === 'string' && a.includes('.memoria/bin/memoria')));
+      if (isLocalMemoria) {
+        config.mcpServers.memoria = existingMemoriaMcp;
+      }
+    }
+
     const serverEntry = {
       type: 'http',
       url: mcpUrl,
@@ -563,6 +651,9 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
       ...(config.servers.memoreal || {}),
       ...serverEntry,
     };
+    if (!cleanKey && config.servers.memoreal.headers) {
+      delete config.servers.memoreal.headers;
+    }
 
     const existingMcp = config.mcpServers.memoreal;
     if (existingMcp && (existingMcp.command || existingMcp.type === 'stdio' || (!existingMcp.type && existingMcp.command))) {
@@ -576,6 +667,9 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
         ...(existingMcp || {}),
         ...serverEntry,
       };
+      if (!cleanKey && config.mcpServers.memoreal.headers) {
+        delete config.mcpServers.memoreal.headers;
+      }
     }
 
     writeIdeJson(filePath, config, isCreate);
@@ -814,6 +908,19 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
           mcp: {},
         };
         config.mcp = config.mcp || {};
+
+        const existingMemoria = config.mcp.memoria;
+        if (existingMemoria) {
+          const isLocalMemoria =
+            isLocalLoopbackUrl(existingMemoria.url) ||
+            (typeof existingMemoria.command === 'string' && existingMemoria.command.includes('.memoria/bin/memoria')) ||
+            (Array.isArray(existingMemoria.command) &&
+              existingMemoria.command.some((c) => typeof c === 'string' && c.includes('.memoria/bin/memoria')));
+          if (isLocalMemoria) {
+            config.mcp.memoria = existingMemoria;
+          }
+        }
+
         if (config.mcp.memoreal && config.mcp.memoreal.type === 'local') {
           config.mcp.memoreal.environment = config.mcp.memoreal.environment || {};
           if (cleanKey) {
@@ -833,6 +940,9 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
             ...(config.mcp.memoreal || {}),
             ...memorealEntry,
           };
+          if (!cleanKey && config.mcp.memoreal.headers) {
+            delete config.mcp.memoreal.headers;
+          }
         }
         if (config.mcpServers?.memoreal) {
           delete config.mcpServers.memoreal;

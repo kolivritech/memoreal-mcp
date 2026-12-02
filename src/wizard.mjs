@@ -205,6 +205,7 @@ export function createConnectWizardController(options = {}) {
     env = process.env,
     spawnImpl,
     platform,
+    isLocalOnly,
   } = options;
 
   let state = {
@@ -265,6 +266,19 @@ export function createConnectWizardController(options = {}) {
   async function handleConnectAccount(args = {}) {
     const action = args?.action;
     const apiUrl = resolveApiUrl();
+
+    if (
+      (typeof isLocalOnly === 'function' ? isLocalOnly() : Boolean(isLocalOnly)) &&
+      args?.force_cloud !== true
+    ) {
+      return {
+        status: 'already_connected',
+        local_only: true,
+        api_url: apiUrl,
+        message:
+          'Memoreal is connected to your local engine (MEMOREAL_LOCAL_ONLY=1 — no Cloud sign-in required).',
+      };
+    }
 
     // 1. Status action
     if (action === 'status') {

@@ -11,6 +11,7 @@ import {
 } from './schemas.mjs';
 import {
   POLITE_ONBOARDING_ACTION,
+  isLocalOnlyMode,
   resolveEffectiveApiKey,
   resolveEffectiveApiUrl,
 } from './config-store.mjs';
@@ -60,6 +61,8 @@ export function createMemorealMcpService(options = {}) {
     env,
   });
 
+  const isLocalMode = () => isLocalOnlyMode(getConfigOpts());
+
   const getApiUrl = () => resolveEffectiveApiUrl('', getConfigOpts());
 
   const rawConfiguredNs = (
@@ -89,6 +92,9 @@ export function createMemorealMcpService(options = {}) {
 
   function requireApiKey(overrideKey) {
     const key = resolveEffectiveApiKey(overrideKey, getConfigOpts());
+    if (isLocalMode()) {
+      return key || '';
+    }
     if (!key) {
       throw new Error(
         'Missing Memoreal API key: set MEMOREAL_API_KEY in environment or connect in 1 click. ' +
@@ -106,7 +112,7 @@ export function createMemorealMcpService(options = {}) {
     const reqHeaders = {
       'content-type': 'application/json',
       accept: 'application/json',
-      authorization: `Bearer ${apiKey}`,
+      ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
       'x-memoreal-client-version': PACKAGE_VERSION,
       'user-agent': `@kolivri/memoreal-mcp/${PACKAGE_VERSION}`,
     };
@@ -183,6 +189,7 @@ export function createMemorealMcpService(options = {}) {
     env,
     spawnImpl: options.spawnImpl,
     platform: options.platform,
+    isLocalOnly: isLocalMode,
   });
 
   async function callTool(name, args = {}) {
@@ -531,6 +538,16 @@ export function createMemorealMcpService(options = {}) {
           id,
           result: {
             resources: MCP_RESOURCES,
+          },
+        };
+      }
+
+      if (method === 'resources/templates/list') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            resourceTemplates: [],
           },
         };
       }
