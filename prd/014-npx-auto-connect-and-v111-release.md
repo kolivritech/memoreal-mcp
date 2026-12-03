@@ -123,7 +123,7 @@ Today: 2026-12-03
 {
   "prdId": "014-npx-auto-connect-and-v111-release",
   "targetBranch": "feat/npx-auto-connect",
-  "worktreePath": "/Users/stasarshanski/Projects/Kolivri/memoria-mcp/.worktrees/feat-npx-auto-connect",
+  "worktreePath": ".worktrees/feat-npx-auto-connect",
   "openQuestions": 0,
   "integrationVerifyCmd": "npm test",
   "workstreams": [

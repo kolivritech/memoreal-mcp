@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { Readable, Writable } from 'node:stream';
+import { Readable, Writable, PassThrough } from 'node:stream';
 
 import {
   normalizeClientToolSlug,
@@ -1571,6 +1571,63 @@ describe('wizard-unit', () => {
         fs.rmSync(tmpProject, { recursive: true, force: true });
       }
     });
+
+    it('runCliSetupWizard on a custom PassThrough stream without end() calls input.pause()', async () => {
+      let pauseCalled = false;
+      const passThrough = new PassThrough();
+      const origPause = passThrough.pause.bind(passThrough);
+      passThrough.pause = () => {
+        pauseCalled = true;
+        return origPause();
+      };
+
+      const mockOutput = new Writable({ write(c, e, cb) { cb(); } });
+      const mockFetch = async (url) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dc_pt_test',
+              user_code: 'PT-1234',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              expires_in: 300,
+              interval: 0.05,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: 'approved',
+              api_key: 'mem_dev_pt_key_999',
+              workspace: { name: 'PT Org' },
+            }),
+          };
+        }
+        if (url.endsWith('/v1/health')) {
+          return { ok: true, status: 200, json: async () => ({ status: 'healthy' }) };
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      };
+
+      passThrough.write('1\n');
+
+      const res = await runCliSetupWizard({
+        argv: [],
+        input: passThrough,
+        output: mockOutput,
+        homeDir: tmpHome,
+        env: { MEMOREAL_HOME: tmpHome, MEMOREAL_NO_BROWSER: '1' },
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(res.ok, true);
+      assert.equal(pauseCalled, true, 'input.pause() must be called on stream');
+      assert.equal(passThrough.isPaused(), true, 'PassThrough stream must be paused');
+    });
   });
 
   describe('verifyApiKeyAuth', () => {
@@ -2613,6 +2670,11 @@ describe('wizard-unit', () => {
       assert.deepEqual(detectCliHostIde({}, 'custom-agent'), { slug: '', label: 'Memoreal CLI' });
     });
 
+    it('resolves label from HARNESS_REGISTRY for tools not in defaultLabelByTool', () => {
+      assert.deepEqual(detectCliHostIde({}, 'gemini'), { slug: 'gemini', label: 'Gemini CLI' });
+      assert.deepEqual(detectCliHostIde({}, 'cline'), { slug: 'cline', label: 'Cline' });
+    });
+
     it('detects host IDE from environment in priority order', () => {
       assert.deepEqual(detectCliHostIde({ OPENCODE_SESSION_ID: 'ses_123' }), { slug: 'opencode', label: 'OpenCode' });
       assert.deepEqual(detectCliHostIde({ OPENCODE: '1' }), { slug: 'opencode', label: 'OpenCode' });
@@ -2726,6 +2788,194 @@ describe('wizard-unit', () => {
 
       const res = await controller.ensurePendingConnect({ openBrowser: false });
       assert.equal(res, null);
+      controller.close();
+    });
+
+    it('ensurePendingConnect followed by handleConnectAccount({ action: "start" }) reuses the single /v1/auth/device/start code and spawns browser once, while a 2nd explicit action: "start" starts a fresh code', async () => {
+      let startCalls = 0;
+      const spawnedBrowsers = [];
+      const mockSpawn = (cmd, args) => {
+        spawnedBrowsers.push({ cmd, args });
+        return { on: () => {}, unref: () => {} };
+      };
+      const mockFetch = async (url) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          startCalls++;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: `dc_reuse_${startCalls}`,
+              user_code: `CODE-${startCalls}`,
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: `https://memoreal.kolivri.com/connect?code=CODE-${startCalls}`,
+              expires_in: 300,
+              interval: 0.05,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          return { ok: true, status: 200, json: async () => ({ status: 'pending' }) };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const controller = createConnectWizardController({
+        getApiUrl: () => 'https://mock.memoria.kolivri.com',
+        getExistingApiKey: () => '',
+        fetchImpl: mockFetch,
+        homeDir: tmpHome,
+        spawnImpl: mockSpawn,
+        env: { MEMOREAL_HOME: tmpHome },
+      });
+
+      // 1. ensurePendingConnect auto-starts pairing
+      const autoRes = await controller.ensurePendingConnect({ openBrowser: true });
+      assert.ok(autoRes);
+      assert.equal(autoRes.user_code, 'CODE-1');
+      assert.equal(startCalls, 1);
+      assert.equal(spawnedBrowsers.length, 1);
+
+      // 2. handleConnectAccount({ action: 'start' }) reuses CODE-1 without a 2nd start request or 2nd browser tab
+      const reuseRes = await controller.handleConnectAccount({ action: 'start', open_browser: true });
+      assert.equal(reuseRes.status, 'waiting_for_browser');
+      assert.equal(reuseRes.user_code, 'CODE-1');
+      assert.equal(startCalls, 1, 'Must reuse the single /v1/auth/device/start code');
+      assert.equal(spawnedBrowsers.length, 1, 'Must spawn browser only once');
+
+      // 3. A 2nd explicit action: 'start' starts a fresh code
+      const freshRes = await controller.handleConnectAccount({ action: 'start', open_browser: true });
+      assert.equal(freshRes.status, 'waiting_for_browser');
+      assert.equal(freshRes.user_code, 'CODE-2');
+      assert.equal(startCalls, 2);
+      assert.equal(spawnedBrowsers.length, 2);
+
+      controller.close();
+    });
+
+    it('ensurePendingConnect: if already approved before the 1st explicit action: "start", returns connected', async () => {
+      let startCalls = 0;
+      let savedKey = '';
+      const mockFetch = async (url) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          startCalls++;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dc_approved_reuse',
+              user_code: 'APPR-1234',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=APPR-1234',
+              expires_in: 300,
+              interval: 0.05,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: 'approved',
+              api_key: 'mem_dev_preapproved_key_777',
+              workspace: 'preapproved-ws',
+            }),
+          };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const controller = createConnectWizardController({
+        getApiUrl: () => 'https://mock.memoria.kolivri.com',
+        getExistingApiKey: () => savedKey,
+        fetchImpl: mockFetch,
+        homeDir: tmpHome,
+        onApproved: (data) => {
+          savedKey = data.apiKey;
+        },
+        env: { MEMOREAL_HOME: tmpHome, MEMOREAL_NO_BROWSER: '1' },
+      });
+
+      await controller.ensurePendingConnect({ openBrowser: false });
+      assert.equal(startCalls, 1);
+
+      // Wait for poll approval
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assert.equal(savedKey, 'mem_dev_preapproved_key_777');
+
+      // 1st explicit action: 'start' after approval returns connected
+      const startRes = await controller.handleConnectAccount({ action: 'start' });
+      assert.equal(startRes.status, 'connected');
+      assert.equal(startRes.workspace, 'preapproved-ws');
+      assert.match(startRes.message, /zero IDE restart/);
+      assert.equal(startCalls, 1, 'Must not make extra /v1/auth/device/start call');
+
+      controller.close();
+    });
+
+    it('ensurePendingConnect({ startTimeoutMs: 40 }) against slow 200ms start aborts via AbortSignal, returns null, leaves status: not_started, and spawns 0 browsers', async () => {
+      let browserSpawned = false;
+      const mockSpawn = () => {
+        browserSpawned = true;
+        return { on: () => {}, unref: () => {} };
+      };
+      let fetchStarted = false;
+      let signalAborted = false;
+      const mockFetch = async (url, init) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          fetchStarted = true;
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              resolve({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                  device_code: 'dc_slow',
+                  user_code: 'SLOW-1234',
+                  verification_uri: 'https://memoreal.kolivri.com/connect',
+                  verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=SLOW-1234',
+                  expires_in: 300,
+                  interval: 0.05,
+                }),
+              });
+            }, 200);
+            if (init?.signal) {
+              init.signal.addEventListener('abort', () => {
+                signalAborted = true;
+                clearTimeout(timer);
+                const err = new Error('The operation was aborted');
+                err.name = 'AbortError';
+                reject(err);
+              });
+            }
+          });
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const controller = createConnectWizardController({
+        getApiUrl: () => 'https://mock.memoria.kolivri.com',
+        getExistingApiKey: () => '',
+        fetchImpl: mockFetch,
+        homeDir: tmpHome,
+        spawnImpl: mockSpawn,
+        env: { MEMOREAL_HOME: tmpHome },
+      });
+
+      const res = await controller.ensurePendingConnect({ openBrowser: true, startTimeoutMs: 40 });
+      assert.equal(res, null);
+      assert.equal(fetchStarted, true);
+
+      // Wait 250ms for slow fetch to complete
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      assert.equal(signalAborted, true, 'AbortSignal must have aborted the slow fetch');
+      assert.equal(browserSpawned, false, 'Zero browsers should be spawned even after 250ms');
+
+      const status = await controller.handleConnectAccount({ action: 'status' });
+      assert.equal(status.status, 'not_started', 'State status must remain not_started');
+
       controller.close();
     });
   });

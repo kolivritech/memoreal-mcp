@@ -81,7 +81,7 @@ None (`openQuestions: 0`).
 {
   "prdId": "013-remove-legacy-memoria-commands",
   "targetBranch": "fix/remove-legacy-memoria-commands",
-  "worktreePath": "/Users/stasarshanski/Projects/Kolivri/memoria-mcp/.worktrees/fix-remove-memoria-commands",
+  "worktreePath": ".worktrees/fix-remove-memoria-commands",
   "openQuestions": 0,
   "integrationVerifyCmd": "node --test --test-concurrency=2 ./test/*.test.mjs",
   "workstreams": [

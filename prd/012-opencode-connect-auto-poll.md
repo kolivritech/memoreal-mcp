@@ -102,7 +102,7 @@ Today: 2026-12-03
 {
   "prdId": "012-opencode-connect-auto-poll",
   "targetBranch": "feat/opencode-connect-auto-poll",
-  "worktreePath": "/Users/stasarshanski/Projects/Kolivri/memoria-mcp/.worktrees/feat-opencode-connect-auto-poll",
+  "worktreePath": ".worktrees/feat-opencode-connect-auto-poll",
   "openQuestions": 0,
   "integrationVerifyCmd": "npm test",
   "workstreams": [

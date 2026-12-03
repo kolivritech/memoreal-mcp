@@ -13,6 +13,7 @@ import {
   isLocalOnlyMode,
   normalizeApiUrl,
   DEFAULT_LOCAL_API_URL,
+  HARNESS_REGISTRY,
 } from './config-store.mjs';
 import {
   bootstrapProjectContext,
@@ -58,7 +59,7 @@ export function detectCliHostIde(env = process.env, explicitTool = '') {
   if (explicitSlug) {
     return {
       slug: explicitSlug,
-      label: defaultLabelByTool[explicitSlug] || explicitSlug,
+      label: defaultLabelByTool[explicitSlug] || HARNESS_REGISTRY[explicitSlug]?.name || explicitSlug,
     };
   }
 
@@ -261,8 +262,11 @@ export function createConnectWizardController(options = {}) {
     verification_uri_complete: null,
     expiresAtMs: 0,
     workspace: null,
+    toolSlug: '',
+    browserOpened: false,
   };
 
+  let autoStarted = false;
   let activePollerTimer = null;
   let activeAbortController = null;
   const waitResolvers = new Set();
@@ -282,6 +286,7 @@ export function createConnectWizardController(options = {}) {
   }
 
   function close() {
+    autoStarted = false;
     if (activePollerTimer) {
       clearTimeout(activePollerTimer);
       activePollerTimer = null;
@@ -310,23 +315,35 @@ export function createConnectWizardController(options = {}) {
   }
 
   async function fetchWithTimeout(url, init = {}) {
+    if (init.signal?.aborted) {
+      const abortErr = new Error('The operation was aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), requestTimeoutMs);
     if (typeof timeoutId?.unref === 'function') {
       timeoutId.unref();
     }
+    const onAbort = () => controller.abort();
+    if (init.signal) {
+      init.signal.addEventListener('abort', onAbort, { once: true });
+    }
     try {
       const res = await fetchImpl(url, {
         ...init,
-        signal: init.signal || controller.signal,
+        signal: controller.signal,
       });
       return res;
     } finally {
       clearTimeout(timeoutId);
+      if (init.signal) {
+        init.signal.removeEventListener('abort', onAbort);
+      }
     }
   }
 
-  async function handleConnectAccount(args = {}) {
+  async function handleConnectAccount(args = {}, internalOpts = {}) {
     const action = args?.action;
     const apiUrl = resolveApiUrl();
 
@@ -462,17 +479,50 @@ export function createConnectWizardController(options = {}) {
     }
 
     // 3. Start flow
+    const explicitTool = normalizeClientToolSlug(args?.tool);
+    const explicitClientSlug = normalizeClientToolSlug(args?.client_name);
+    const requestedOverride = explicitTool || explicitClientSlug;
+    const hasConflictingTool = Boolean(requestedOverride && state.toolSlug && requestedOverride !== state.toolSlug);
+
+    if (autoStarted && !internalOpts.markAutoStarted && !hasConflictingTool) {
+      if (state.status === 'connected' && resolveApiKey()) {
+        autoStarted = false;
+        return {
+          status: 'connected',
+          ...(state.workspace ? { workspace: state.workspace } : {}),
+          message:
+            'Memoreal is connected and ready with zero IDE restart! Present Step 3 of the 3-Click Wizard via AskUserQuestion (Claude Code) or question (OpenCode & Cursor): "Yes — Index repo now (Recommended)" vs "Later".',
+        };
+      }
+      if (
+        state.status === 'waiting_for_browser' &&
+        Date.now() < state.expiresAtMs &&
+        (state.verification_uri_complete || state.verification_uri)
+      ) {
+        autoStarted = false;
+        return {
+          status: 'waiting_for_browser',
+          user_code: state.user_code,
+          verification_uri: state.verification_uri,
+          verification_uri_complete: state.verification_uri_complete,
+          expires_in: Math.max(1, Math.round((state.expiresAtMs - Date.now()) / 1000)),
+          browser_opened: Boolean(state.browserOpened),
+          message:
+            'Step 2: Share the clickable verification link in chat, then immediately call connect_account({ action: "wait", wait_timeout_sec: 120 }) to complete pairing automatically once the user clicks Authorize in their browser (1,000 free calls, zero copy-paste). If wait times out while still waiting_for_browser, show card "I clicked Authorize — Verify" via AskUserQuestion / question calling connect_account({ action: "status" }).',
+        };
+      }
+    }
+
     close();
 
-    const explicitTool = normalizeClientToolSlug(args.tool);
     const rawConnected = typeof getConnectedClientName === 'function' ? getConnectedClientName() : '';
     const connectedName = sanitizeClientName(rawConnected);
     const hostIde = detectCliHostIde(env);
     const envTool = hostIde.slug;
-    const toolSlug = explicitTool || normalizeClientToolSlug(args.client_name) || normalizeClientToolSlug(connectedName) || envTool;
+    const toolSlug = explicitTool || normalizeClientToolSlug(args?.client_name) || normalizeClientToolSlug(connectedName) || envTool;
     const defaultLabelByTool = { opencode: 'OpenCode', 'claude-code': 'Claude Code', cursor: 'Cursor', vscode: 'VS Code', codex: 'Codex', windsurf: 'Windsurf', zed: 'Zed' };
     const connectedMatchesExplicit = explicitTool && normalizeClientToolSlug(connectedName) === explicitTool;
-    const clientName = sanitizeClientName(args.client_name) || (explicitTool ? (connectedMatchesExplicit ? connectedName : defaultLabelByTool[explicitTool] || explicitTool) : (connectedName || defaultLabelByTool[toolSlug] || hostIde.label || 'Memoreal MCP'));
+    const clientName = sanitizeClientName(args?.client_name) || (explicitTool ? (connectedMatchesExplicit ? connectedName : defaultLabelByTool[explicitTool] || HARNESS_REGISTRY[explicitTool]?.name || explicitTool) : (connectedName || defaultLabelByTool[toolSlug] || HARNESS_REGISTRY[toolSlug]?.name || hostIde.label || 'Memoreal MCP'));
 
     const startPayload = {
       client_name: clientName,
@@ -483,6 +533,7 @@ export function createConnectWizardController(options = {}) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(startPayload),
+      signal: internalOpts.signal,
     });
 
     if (!startRes.ok) {
@@ -491,10 +542,23 @@ export function createConnectWizardController(options = {}) {
     }
 
     const startData = await startRes.json();
+    if (internalOpts.signal?.aborted) {
+      throw new Error('Device authorization start aborted');
+    }
+
     const expiresIn = Number(startData.expires_in) || 600;
     const intervalSec = Number(startData.interval) || 2;
     const pollIntervalMs = Math.max(25, Math.round(intervalSec * 1000));
     const deviceCode = startData.device_code;
+
+    let browserOpened = false;
+    const shouldOpenBrowser = args?.open_browser !== false && env.MEMOREAL_NO_BROWSER !== '1';
+    if (shouldOpenBrowser) {
+      const targetBrowserUrl = startData.verification_uri_complete || startData.verification_uri;
+      if (targetBrowserUrl) {
+        browserOpened = openUrlInBrowser(targetBrowserUrl, { env, platform, spawnImpl });
+      }
+    }
 
     state = {
       status: 'waiting_for_browser',
@@ -504,16 +568,10 @@ export function createConnectWizardController(options = {}) {
       verification_uri_complete: startData.verification_uri_complete,
       expiresAtMs: Date.now() + expiresIn * 1000,
       workspace: null,
+      toolSlug: toolSlug || '',
+      browserOpened: Boolean(browserOpened),
     };
-
-    let browserOpened = false;
-    const shouldOpenBrowser = args.open_browser !== false && env.MEMOREAL_NO_BROWSER !== '1';
-    if (shouldOpenBrowser) {
-      const targetBrowserUrl = startData.verification_uri_complete || startData.verification_uri;
-      if (targetBrowserUrl) {
-        browserOpened = openUrlInBrowser(targetBrowserUrl, { env, platform, spawnImpl });
-      }
-    }
+    autoStarted = Boolean(internalOpts.markAutoStarted);
 
     const scheduleNextPoll = () => {
       if (state.status !== 'waiting_for_browser' || state.device_code !== deviceCode) {
@@ -676,7 +734,7 @@ export function createConnectWizardController(options = {}) {
     };
   }
 
-  async function ensurePendingConnect({ openBrowser = true } = {}) {
+  async function ensurePendingConnect({ openBrowser = true, startTimeoutMs = 3000 } = {}) {
     const localCheck =
       isLocalOnly !== undefined
         ? (typeof isLocalOnly === 'function' ? isLocalOnly() : Boolean(isLocalOnly))
@@ -707,25 +765,20 @@ export function createConnectWizardController(options = {}) {
     }
 
     pendingStartPromise = (async () => {
-      let timer = null;
+      const abortController = new AbortController();
+      let timer = setTimeout(() => abortController.abort(), startTimeoutMs);
+      timer.unref?.();
       try {
-        const timeoutMs = 3000;
-        const timeoutPromise = new Promise((_, reject) => {
-          timer = setTimeout(() => {
-            const err = new Error('Device authorization start timed out');
-            err.name = 'TimeoutError';
-            reject(err);
-          }, timeoutMs);
-          timer.unref?.();
-        });
-
-        const startPromise = handleConnectAccount({
-          action: 'start',
-          open_browser: openBrowser,
-        });
-
-        const result = await Promise.race([startPromise, timeoutPromise]);
-        if (timer) clearTimeout(timer);
+        const result = await handleConnectAccount(
+          {
+            action: 'start',
+            open_browser: openBrowser,
+          },
+          {
+            signal: abortController.signal,
+            markAutoStarted: true,
+          }
+        );
 
         if (result && result.status === 'waiting_for_browser') {
           return {
@@ -739,7 +792,10 @@ export function createConnectWizardController(options = {}) {
       } catch {
         return null;
       } finally {
-        if (timer) clearTimeout(timer);
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
         pendingStartPromise = null;
       }
     })();
@@ -789,6 +845,11 @@ function createLineReader(input, output) {
     },
     close() {
       rl.close();
+      if (typeof input?.pause === 'function') {
+        try {
+          input.pause();
+        } catch {}
+      }
     },
   };
 }

@@ -254,6 +254,21 @@ describe('Claude Code Plugin Manifest (.claude-plugin/plugin.json)', () => {
       }
     }
   });
+
+  it('ensures prd/011..014 worktreePaths are relative and omit local user home paths', () => {
+    const prdFiles = [
+      'prd/011-local-loopback-and-connect-e2e.md',
+      'prd/012-opencode-connect-auto-poll.md',
+      'prd/013-remove-legacy-memoria-commands.md',
+      'prd/014-npx-auto-connect-and-v111-release.md',
+    ];
+    for (const relPath of prdFiles) {
+      const fullPath = path.join(REPO_ROOT, relPath);
+      assert.ok(fs.existsSync(fullPath), `${relPath} must exist`);
+      const raw = fs.readFileSync(fullPath, 'utf-8');
+      assert.ok(!raw.includes('/Users/stasarshanski'), `${relPath} must not contain '/Users/stasarshanski'`);
+    }
+  });
 });
 
 describe('install.sh Execution & Security Isolation', () => {

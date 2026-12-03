@@ -296,10 +296,11 @@ export function createMemorealMcpService(options = {}) {
         });
         const recheckKey = resolveEffectiveApiKey(args?.apiKey, getConfigOpts());
         if (!recheckKey) {
+          const pairUrl = autoPair?.verification_uri_complete || autoPair?.verification_uri || '';
           throw new Error(
             'Missing Memoreal API key: set MEMOREAL_API_KEY in environment or connect in 1 click. ' +
-              (autoPair?.verification_uri_complete
-                ? `1-Click Browser Authorization Ready (Code: ${autoPair.user_code}): ${autoPair.verification_uri_complete} — share this clickable link in chat and call connect_account({ action: "wait", wait_timeout_sec: 120 }) to complete pairing automatically with zero IDE restart!\n\n`
+              (pairUrl
+                ? `1-Click Browser Authorization Already Started (Code: ${autoPair.user_code}): ${pairUrl} — device pairing is already active; share this clickable link in chat and call connect_account({ action: "wait", wait_timeout_sec: 120 }) directly (do not call action: "start" again) to complete pairing automatically with zero IDE restart!\n\n`
                 : '') +
               POLITE_ONBOARDING_ACTION
           );

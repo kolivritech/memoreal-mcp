@@ -380,6 +380,7 @@ describe('WS-4: End-to-end npx TTY wizard & unauthenticated stdio auto-pairing s
       );
 
       const mockStdin = new PassThrough();
+      mockStdin.isTTY = true;
       const mockStdout = new PassThrough();
       let capturedOutput = '';
       mockStdout.on('data', (chunk) => {
@@ -406,6 +407,7 @@ describe('WS-4: End-to-end npx TTY wizard & unauthenticated stdio auto-pairing s
 
       const result = await wizardPromise;
       assert.equal(result.ok, true);
+      assert.equal(mockStdin.isPaused(), true, 'non-EOF TTY input stream must be paused upon wizard completion');
       assert.match(capturedOutput, /Memoreal Cloud Terminal Setup Wizard/);
       assert.match(capturedOutput, /Choose sign-in method:/);
 
@@ -419,7 +421,7 @@ describe('WS-4: End-to-end npx TTY wizard & unauthenticated stdio auto-pairing s
     }
   });
 
-  it('(c) unauthenticated stdio MCP session firing concurrent build_context + health triggers exactly 1 POST /v1/auth/device/start (tool: cursor), returns clickable link, completes connect_account({ action: wait }), and executes encode_memory without restart', async () => {
+  it('(c) unauthenticated stdio MCP session firing concurrent build_context + health triggers exactly 1 POST /v1/auth/device/start (tool: cursor), reuses active device code when LLM calls connect_account({ action: "start" }), completes wait, and executes encode_memory without restart', async () => {
     const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-c-home-'));
     const tempRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-c-repo-'));
 
@@ -487,7 +489,7 @@ describe('WS-4: End-to-end npx TTY wizard & unauthenticated stdio auto-pairing s
         assert.equal(healthRes.result.isError, true);
         assert.match(
           buildRes.result.content[0].text,
-          /1-Click Browser Authorization Ready/
+          /1-Click Browser Authorization (?:Already Started|Ready)/
         );
         assert.ok(
           buildRes.result.content[0].text.includes(mockState.lastVerificationUriComplete),
@@ -495,11 +497,30 @@ describe('WS-4: End-to-end npx TTY wizard & unauthenticated stdio auto-pairing s
         );
         assert.match(
           healthRes.result.content[0].text,
-          /1-Click Browser Authorization Ready/
+          /1-Click Browser Authorization (?:Already Started|Ready)/
         );
         assert.ok(
           healthRes.result.content[0].text.includes(mockState.lastVerificationUriComplete),
           'health error must include verification_uri_complete'
+        );
+
+        // 2b. LLM subsequently calls connect_account({ action: 'start' }) - must reuse active device pairing with zero duplicate POST /v1/auth/device/start
+        const startCallRes = await client.request('tools/call', {
+          name: 'connect_account',
+          arguments: { action: 'start' },
+        });
+
+        assert.equal(startCallRes.result.isError, false);
+        const startCallData = startCallRes.result.structuredContent;
+        assert.equal(startCallData.status, 'waiting_for_browser');
+        assert.equal(
+          mockState.startRequests.length - startCountBefore,
+          1,
+          'Must NOT trigger a 2nd POST /v1/auth/device/start when LLM calls action: start after Turn-1 auto-pair'
+        );
+        assert.ok(
+          mockState.lastVerificationUriComplete.includes(startCallData.user_code),
+          'action: start must reuse the same user_code / verification URL'
         );
 
         // 3. User approves in browser -> mock Cloud poll returns approved
@@ -547,6 +568,103 @@ describe('WS-4: End-to-end npx TTY wizard & unauthenticated stdio auto-pairing s
           '1.1.1',
           'Must send x-memoreal-client-version: 1.1.1'
         );
+      } finally {
+        await client.close();
+      }
+    } finally {
+      fs.rmSync(tempHome, { recursive: true, force: true });
+      fs.rmSync(tempRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('(d) pre-approved auto-pair: when user approves in browser BEFORE LLM calls connect_account({ action: "start" }), action: "start" immediately returns status: connected without resetting state', async () => {
+    const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-d-home-'));
+    const tempRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-d-repo-'));
+
+    try {
+      fs.writeFileSync(
+        path.join(tempRepo, 'package.json'),
+        JSON.stringify({ name: 'stdio-preapproved-repo', version: '1.0.0' }, null, 2)
+      );
+
+      const client = createStdioMcpClient(
+        {
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_URL: mockUrl,
+          MEMOREAL_NO_BROWSER: '1',
+        },
+        tempRepo
+      );
+
+      try {
+        await client.request('initialize', {
+          protocolVersion: '2024-11-05',
+          clientInfo: { name: 'cursor-vscode', version: '1.0.0' },
+          capabilities: {},
+        });
+
+        // 1. Trigger Turn-1 auto-pair
+        const startCountBefore = mockState.startRequests.length;
+        mockState.nextPollResponse = {
+          status: 'approved',
+          apiKey: 'mem_dev_preapproved_key_777',
+          workspace: { id: 'ws_preapproved', name: 'Pre-Approved Workspace' },
+        };
+
+        const buildRes = await client.request('tools/call', {
+          name: 'build_context',
+          arguments: { query: 'preapproved test' },
+        });
+        assert.equal(buildRes.result.isError, true);
+        assert.equal(
+          mockState.startRequests.length - startCountBefore,
+          1,
+          'Must initiate exactly 1 device pairing'
+        );
+
+        // 2. Wait for background poller (50ms interval) to receive 'approved' and transition state
+        let approved = false;
+        for (let i = 0; i < 25; i++) {
+          await new Promise((r) => setTimeout(r, 60));
+          const statusRes = await client.request('tools/call', {
+            name: 'connect_account',
+            arguments: { action: 'status' },
+          });
+          if (statusRes.result?.structuredContent?.status === 'connected') {
+            approved = true;
+            break;
+          }
+        }
+        assert.equal(approved, true, 'Background poller must transition to connected status');
+
+        // 3. LLM calls connect_account({ action: 'start' }) AFTER user already approved
+        const startRes = await client.request('tools/call', {
+          name: 'connect_account',
+          arguments: { action: 'start' },
+        });
+
+        assert.equal(startRes.result.isError, false);
+        const startData = startRes.result.structuredContent;
+        assert.equal(startData.status, 'connected', 'Must return connected status');
+        assert.match(startData.message, /zero IDE restart/);
+
+        // Verify startRequests count is STILL 1 (no duplicate start request was made)
+        assert.equal(
+          mockState.startRequests.length - startCountBefore,
+          1,
+          'Must NOT initiate a second device authorization when already connected'
+        );
+
+        // 4. In the SAME stdio session, verify encode_memory works immediately
+        const encodeRes = await client.request('tools/call', {
+          name: 'encode_memory',
+          arguments: {
+            content: 'Pre-approved memory encoded',
+            namespace: 'stdio-preapproved-repo',
+          },
+        });
+        assert.equal(encodeRes.result.isError, false);
+        assert.equal(encodeRes.result.structuredContent.success, true);
       } finally {
         await client.close();
       }
