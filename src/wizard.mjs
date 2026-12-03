@@ -225,6 +225,20 @@ export function createConnectWizardController(options = {}) {
 
   let activePollerTimer = null;
   let activeAbortController = null;
+  const waitResolvers = new Set();
+  let pollNow = null;
+
+  function notifyWaiters() {
+    for (const resolver of waitResolvers) {
+      try {
+        resolver();
+      } catch {}
+    }
+    waitResolvers.clear();
+    if (typeof activePollerTimer?.unref === 'function') {
+      activePollerTimer.unref();
+    }
+  }
 
   function close() {
     if (activePollerTimer) {
@@ -237,6 +251,8 @@ export function createConnectWizardController(options = {}) {
       } catch {}
       activeAbortController = null;
     }
+    pollNow = null;
+    notifyWaiters();
   }
 
   function resolveApiUrl() {
@@ -286,10 +302,46 @@ export function createConnectWizardController(options = {}) {
       };
     }
 
-    // 1. Status action
-    if (action === 'status') {
+    // 1. Status or Wait action
+    if (action === 'status' || action === 'wait') {
+      if (action === 'wait') {
+        if (state.status === 'waiting_for_browser' && Date.now() >= state.expiresAtMs) {
+          state.status = 'expired';
+          notifyWaiters();
+        }
+
+        if (state.status === 'waiting_for_browser') {
+          const timeoutMs = Math.min(300000, Math.max(200, (Number(args.wait_timeout_sec) || 120) * 1000));
+          if (!activeAbortController && typeof pollNow === 'function') {
+            pollNow();
+          } else if (activePollerTimer && typeof activePollerTimer.ref === 'function') {
+            activePollerTimer.ref();
+          }
+          await new Promise((resolve) => {
+            const timer = setTimeout(() => {
+              waitResolvers.delete(done);
+              if (waitResolvers.size === 0 && typeof activePollerTimer?.unref === 'function') {
+                activePollerTimer.unref();
+              }
+              resolve();
+            }, timeoutMs);
+            timer.unref?.();
+            function done() {
+              clearTimeout(timer);
+              waitResolvers.delete(done);
+              if (waitResolvers.size === 0 && typeof activePollerTimer?.unref === 'function') {
+                activePollerTimer.unref();
+              }
+              resolve();
+            }
+            waitResolvers.add(done);
+          });
+        }
+      }
+
       if (state.status === 'waiting_for_browser' && Date.now() >= state.expiresAtMs) {
         state.status = 'expired';
+        notifyWaiters();
       }
 
       if (state.status === 'connected') {
@@ -370,10 +422,14 @@ export function createConnectWizardController(options = {}) {
     // 3. Start flow
     close();
 
+    const explicitTool = normalizeClientToolSlug(args.tool);
     const rawConnected = typeof getConnectedClientName === 'function' ? getConnectedClientName() : '';
     const connectedName = sanitizeClientName(rawConnected);
-    const clientName = sanitizeClientName(args.client_name) || connectedName || 'Memoreal MCP';
-    const toolSlug = normalizeClientToolSlug(args.client_name) || normalizeClientToolSlug(connectedName);
+    const envTool = (env?.OPENCODE_SESSION_ID || env?.OPENCODE || env?.OPENCODE_CONFIG_DIR) ? 'opencode' : env?.CURSOR_TRACE_ID ? 'cursor' : (env?.CODEX_SANDBOX || env?.CODEX_HOME) ? 'codex' : '';
+    const toolSlug = explicitTool || normalizeClientToolSlug(args.client_name) || normalizeClientToolSlug(connectedName) || envTool;
+    const defaultLabelByTool = { opencode: 'OpenCode', 'claude-code': 'Claude Code', cursor: 'Cursor', vscode: 'VS Code', codex: 'Codex', windsurf: 'Windsurf', zed: 'Zed' };
+    const connectedMatchesExplicit = explicitTool && normalizeClientToolSlug(connectedName) === explicitTool;
+    const clientName = sanitizeClientName(args.client_name) || (explicitTool ? (connectedMatchesExplicit ? connectedName : defaultLabelByTool[explicitTool] || explicitTool) : (connectedName || defaultLabelByTool[toolSlug] || 'Memoreal MCP'));
 
     const startPayload = {
       client_name: clientName,
@@ -427,7 +483,7 @@ export function createConnectWizardController(options = {}) {
         activePollerTimer = null;
         await executePoll();
       }, pollIntervalMs);
-      if (typeof activePollerTimer?.unref === 'function') {
+      if (typeof activePollerTimer?.unref === 'function' && waitResolvers.size === 0) {
         activePollerTimer.unref();
       }
     };
@@ -438,6 +494,7 @@ export function createConnectWizardController(options = {}) {
       }
       if (Date.now() >= state.expiresAtMs) {
         state.status = 'expired';
+        notifyWaiters();
         return;
       }
 
@@ -473,10 +530,12 @@ export function createConnectWizardController(options = {}) {
           const errCode = (errData.status || errData.error || '').toLowerCase();
           if (errCode === 'expired' || errCode === 'expired_token') {
             state.status = 'expired';
+            notifyWaiters();
             return;
           }
           if (errCode === 'denied' || errCode === 'access_denied') {
             state.status = 'denied';
+            notifyWaiters();
             return;
           }
           if (state.status === 'waiting_for_browser' && state.device_code === deviceCode && Date.now() < state.expiresAtMs) {
@@ -514,6 +573,7 @@ export function createConnectWizardController(options = {}) {
             const cleanWs = sanitizeWorkspaceMetadata(pollData.workspace);
             state.status = 'connected';
             state.workspace = cleanWs;
+            notifyWaiters();
             try {
               onApproved?.({ apiKey: freshKey, apiUrl, workspace: cleanWs });
             } catch {}
@@ -523,11 +583,13 @@ export function createConnectWizardController(options = {}) {
 
         if (pollStatus === 'denied' || pollStatus === 'access_denied') {
           state.status = 'denied';
+          notifyWaiters();
           return;
         }
 
         if (pollStatus === 'expired' || pollStatus === 'expired_token' || Date.now() >= state.expiresAtMs) {
           state.status = 'expired';
+          notifyWaiters();
           return;
         }
 
@@ -549,6 +611,14 @@ export function createConnectWizardController(options = {}) {
       }
     };
 
+    pollNow = () => {
+      if (activePollerTimer) {
+        clearTimeout(activePollerTimer);
+        activePollerTimer = null;
+      }
+      return executePoll();
+    };
+
     scheduleNextPoll();
 
     return {
@@ -559,7 +629,7 @@ export function createConnectWizardController(options = {}) {
       expires_in: expiresIn,
       browser_opened: Boolean(browserOpened),
       message:
-        'Please ask the user nicely in chat to click the link (or check their opened browser tab) to sign in with Google or Email (1,000 free calls). Once they click Authorize, Memoreal connects automatically with zero copy-paste! Present Step 2 via AskUserQuestion (Claude Code) or question (OpenCode & Cursor): share the clickable link and show card "I clicked Authorize — Verify" calling connect_account({ action: "status" }).',
+        'Step 2: Share the clickable verification link in chat, then immediately call connect_account({ action: "wait", wait_timeout_sec: 120 }) to complete pairing automatically once the user clicks Authorize in their browser (1,000 free calls, zero copy-paste). If wait times out while still waiting_for_browser, show card "I clicked Authorize — Verify" via AskUserQuestion / question calling connect_account({ action: "status" }).',
     };
   }
 

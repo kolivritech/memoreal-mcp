@@ -464,14 +464,24 @@ export const MCP_TOOLS = Object.freeze([
       properties: {
         action: {
           type: 'string',
-          enum: ['start', 'status'],
+          enum: ['start', 'status', 'wait'],
           default: 'start',
-          description: 'Pairing action to perform: "start" to request a device code and open browser, or "status" to verify pairing progress.',
+          description:
+            'Pairing action: "start" to request a device code and open browser, "wait" to await browser authorization completion automatically, or "status" to check progress without waiting.',
         },
         open_browser: {
           type: 'boolean',
           default: true,
           description: 'Whether to automatically launch the default system browser for authorization (defaults to true).',
+        },
+        tool: {
+          type: 'string',
+          description: 'Optional IDE slug (for example "opencode", "claude-code", "cursor", "vscode").',
+        },
+        wait_timeout_sec: {
+          type: 'number',
+          default: 120,
+          description: 'Maximum seconds to wait when action is "wait" (1 to 300).',
         },
         client_name: {
           type: 'string',
