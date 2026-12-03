@@ -834,7 +834,7 @@ describe('End-to-End Connect Wizard, Hot-Reload, CLI & Quiet-Hooks Suite', () =>
         return files;
       }
 
-      // 4. skills/memoreal-connect/SKILL.md AND skills/memoria-connect/SKILL.md both exist
+      // 4. skills/memoreal-connect/SKILL.md exists, and legacy memoria-* skills are absent
       const connectSkillPath = path.join(PKG_ROOT, 'skills', 'memoreal-connect', 'SKILL.md');
       assert.ok(fs.existsSync(connectSkillPath));
       const connectSkillContent = fs.readFileSync(connectSkillPath, 'utf8');
@@ -842,11 +842,15 @@ describe('End-to-End Connect Wizard, Hot-Reload, CLI & Quiet-Hooks Suite', () =>
       assert.match(connectSkillContent, /connect_account/);
       assert.match(connectSkillContent, /AskUserQuestion/);
 
-      const legacyConnectSkillPath = path.join(PKG_ROOT, 'skills', 'memoria-connect', 'SKILL.md');
-      assert.ok(fs.existsSync(legacyConnectSkillPath), 'skills/memoria-connect/SKILL.md must exist');
-      const legacyConnectContent = fs.readFileSync(legacyConnectSkillPath, 'utf8');
-      assert.match(legacyConnectContent, /3-Click Interactive In-Chat Wizard/);
-      assert.match(legacyConnectContent, /connect_account/);
+      assert.equal(
+        fs.existsSync(path.join(PKG_ROOT, 'skills', 'memoria-connect')),
+        false,
+        'skills/memoria-connect must NOT exist'
+      );
+      assert.ok(
+        fs.readdirSync(path.join(PKG_ROOT, 'skills')).every((d) => !d.startsWith('memoria-')),
+        'skills/ directory must contain zero memoria-* legacy skills'
+      );
 
       // 5. Recursively scan EVERY file inside skills/ and assert ZERO files contain brain.kolivri.com
       const skillsDir = path.join(PKG_ROOT, 'skills');
