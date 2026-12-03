@@ -19,7 +19,7 @@ let nsModule = null
   }
 }
 
-export const MEMOREAL_CLIENT_VERSION = nsModule?.MEMOREAL_CLIENT_VERSION || "1.1.0"
+export const MEMOREAL_CLIENT_VERSION = nsModule?.MEMOREAL_CLIENT_VERSION || "1.1.1"
 
 export const ONBOARDING_WIZARD_PROMPT =
   '[memoreal-session-start] Memoreal Cloud is not yet connected.\n[memoreal-setup-wizard]\n' +

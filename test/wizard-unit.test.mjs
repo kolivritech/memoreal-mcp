@@ -14,7 +14,12 @@ import {
   runCliSetupWizard,
   promptHidden,
   verifyApiKeyAuth,
+  detectCliHostIde,
 } from '../src/wizard.mjs';
+import {
+  shouldAutoLaunchCliWizard,
+  shouldAutoStartDevicePair,
+} from '../src/server.mjs';
 import {
   deriveProjectNamespace,
   bootstrapProjectContext,
@@ -2594,6 +2599,202 @@ describe('wizard-unit', () => {
         homeDir: tmpHome,
       });
       assert.equal(statusRes.status, 'not_started', 'status must be not_started when config.env only contains comments/placeholders');
+    });
+  });
+
+  describe('detectCliHostIde', () => {
+    it('returns explicit tool with default label when provided', () => {
+      assert.deepEqual(detectCliHostIde({}, 'opencode'), { slug: 'opencode', label: 'OpenCode' });
+      assert.deepEqual(detectCliHostIde({}, 'Cursor'), { slug: 'cursor', label: 'Cursor' });
+      assert.deepEqual(detectCliHostIde({}, 'Claude Code'), { slug: 'claude-code', label: 'Claude Code' });
+      assert.deepEqual(detectCliHostIde({}, 'VS Code'), { slug: 'vscode', label: 'VS Code' });
+      assert.deepEqual(detectCliHostIde({}, 'windsurf'), { slug: 'windsurf', label: 'Windsurf' });
+      assert.deepEqual(detectCliHostIde({}, 'codex'), { slug: 'codex', label: 'Codex' });
+      assert.deepEqual(detectCliHostIde({}, 'custom-agent'), { slug: '', label: 'Memoreal CLI' });
+    });
+
+    it('detects host IDE from environment in priority order', () => {
+      assert.deepEqual(detectCliHostIde({ OPENCODE_SESSION_ID: 'ses_123' }), { slug: 'opencode', label: 'OpenCode' });
+      assert.deepEqual(detectCliHostIde({ OPENCODE: '1' }), { slug: 'opencode', label: 'OpenCode' });
+      assert.deepEqual(detectCliHostIde({ OPENCODE_CONFIG_DIR: '/dir' }), { slug: 'opencode', label: 'OpenCode' });
+      assert.deepEqual(detectCliHostIde({ CURSOR_TRACE_ID: 'tr_123' }), { slug: 'cursor', label: 'Cursor' });
+      assert.deepEqual(detectCliHostIde({ CODEX_SANDBOX: '1' }), { slug: 'codex', label: 'Codex' });
+      assert.deepEqual(detectCliHostIde({ CODEX_HOME: '/codex' }), { slug: 'codex', label: 'Codex' });
+      assert.deepEqual(detectCliHostIde({ CLAUDECODE: '1' }), { slug: 'claude-code', label: 'Claude Code' });
+      assert.deepEqual(detectCliHostIde({ CLAUDE_CODE_ENTRYPOINT: '/path' }), { slug: 'claude-code', label: 'Claude Code' });
+      assert.deepEqual(detectCliHostIde({ WINDSURF_PID: '1234' }), { slug: 'windsurf', label: 'Windsurf' });
+      assert.deepEqual(detectCliHostIde({ CODEIUM_EDITOR_APP_ROOT: '/app' }), { slug: 'windsurf', label: 'Windsurf' });
+      assert.deepEqual(detectCliHostIde({ TERM_PROGRAM: 'vscode' }), { slug: 'vscode', label: 'VS Code' });
+      assert.deepEqual(detectCliHostIde({}), { slug: '', label: 'Memoreal CLI' });
+    });
+  });
+
+  describe('ensurePendingConnect', () => {
+    it('returns null if local-only mode or existing API key is present', async () => {
+      const controllerLocal = createConnectWizardController({
+        getApiUrl: () => 'https://mock.memoria.kolivri.com',
+        getExistingApiKey: () => '',
+        isLocalOnly: true,
+      });
+      assert.equal(await controllerLocal.ensurePendingConnect(), null);
+      controllerLocal.close();
+
+      const controllerWithKey = createConnectWizardController({
+        getApiUrl: () => 'https://mock.memoria.kolivri.com',
+        getExistingApiKey: () => 'mem_dev_already_present_key',
+        isLocalOnly: false,
+      });
+      assert.equal(await controllerWithKey.ensurePendingConnect(), null);
+      controllerWithKey.close();
+    });
+
+    it('single-flight deduplicates concurrent calls and returns cached pending connect', async () => {
+      let startCalls = 0;
+      const mockFetch = async (url) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          startCalls++;
+          await new Promise((r) => setTimeout(r, 50));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dc_single_flight_test',
+              user_code: 'FLIGHT-1234',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=FLIGHT-1234',
+              expires_in: 300,
+              interval: 0.1,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          return { ok: true, status: 200, json: async () => ({ status: 'pending' }) };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const controller = createConnectWizardController({
+        getApiUrl: () => 'https://mock.memoria.kolivri.com',
+        getExistingApiKey: () => '',
+        fetchImpl: mockFetch,
+        homeDir: tmpHome,
+        env: { MEMOREAL_HOME: tmpHome, MEMOREAL_NO_BROWSER: '1' },
+      });
+
+      // 3 concurrent calls
+      const [res1, res2, res3] = await Promise.all([
+        controller.ensurePendingConnect({ openBrowser: false }),
+        controller.ensurePendingConnect({ openBrowser: false }),
+        controller.ensurePendingConnect({ openBrowser: false }),
+      ]);
+
+      assert.equal(startCalls, 1, 'Exactly one start call must be dispatched');
+      assert.ok(res1);
+      assert.equal(res1.user_code, 'FLIGHT-1234');
+      assert.equal(res2.user_code, 'FLIGHT-1234');
+      assert.equal(res3.user_code, 'FLIGHT-1234');
+
+      // Subsequent call while still waiting_for_browser returns reused: true with 0 new network calls
+      const resSubsequent = await controller.ensurePendingConnect({ openBrowser: false });
+      assert.equal(startCalls, 1, 'No new network call should be made');
+      assert.equal(resSubsequent.user_code, 'FLIGHT-1234');
+      assert.equal(resSubsequent.reused, true);
+
+      controller.close();
+    });
+
+    it('gracefully returns null on start failure or network timeout', async () => {
+      const mockFetchFail = async (url) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          return {
+            ok: false,
+            status: 503,
+            statusText: 'Service Unavailable',
+            text: async () => 'Outage',
+          };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const controller = createConnectWizardController({
+        getApiUrl: () => 'https://mock.memoria.kolivri.com',
+        getExistingApiKey: () => '',
+        fetchImpl: mockFetchFail,
+        homeDir: tmpHome,
+        env: { MEMOREAL_HOME: tmpHome },
+      });
+
+      const res = await controller.ensurePendingConnect({ openBrowser: false });
+      assert.equal(res, null);
+      controller.close();
+    });
+  });
+
+  describe('shouldAutoLaunchCliWizard', () => {
+    it('returns true for setup subcommands', () => {
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['setup'] }), true);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['login'] }), true);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['init'] }), true);
+    });
+
+    it('returns false for audit, pr-guard, stdio, serve, help, and version subcommands', () => {
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['audit'] }), false);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['pr-guard'] }), false);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['stdio'] }), false);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['serve'] }), false);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['--help'] }), false);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['-h'] }), false);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['help'] }), false);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['--version'] }), false);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['-v'] }), false);
+    });
+
+    it('returns true for setup flags', () => {
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['--browser'] }), true);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['--no-browser'] }), true);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['--no-bootstrap'] }), true);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['--bootstrap'] }), true);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['--local'] }), true);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['--cloud'] }), true);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['--key', 'mem_dev_123'] }), true);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['--tool', 'cursor'] }), true);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['--api-url', 'http://127.0.0.1:4000'] }), true);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: ['--url=http://127.0.0.1:4000'] }), true);
+    });
+
+    it('returns true for empty argv only in interactive TTY and not in CI or forced stdio', () => {
+      assert.equal(shouldAutoLaunchCliWizard({ argv: [], stdinIsTTY: true, stdoutIsTTY: true, env: {} }), true);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: [], stdinIsTTY: false, stdoutIsTTY: true, env: {} }), false);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: [], stdinIsTTY: true, stdoutIsTTY: false, env: {} }), false);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: [], stdinIsTTY: false, stdoutIsTTY: false, env: {} }), false);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: [], stdinIsTTY: true, stdoutIsTTY: true, env: { CI: 'true' } }), false);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: [], stdinIsTTY: true, stdoutIsTTY: true, env: { CI: '1' } }), false);
+      assert.equal(shouldAutoLaunchCliWizard({ argv: [], stdinIsTTY: true, stdoutIsTTY: true, env: { MEMOREAL_FORCE_STDIO: '1' } }), false);
+    });
+  });
+
+  describe('shouldAutoStartDevicePair', () => {
+    it('honors MEMOREAL_AUTO_PAIR and MEMOREAL_DISABLE_AUTO_PAIR', () => {
+      assert.equal(shouldAutoStartDevicePair({ connectedClientName: 'cursor', env: { MEMOREAL_AUTO_PAIR: '0' } }), false);
+      assert.equal(shouldAutoStartDevicePair({ connectedClientName: 'cursor', env: { MEMOREAL_AUTO_PAIR: 'false' } }), false);
+      assert.equal(shouldAutoStartDevicePair({ connectedClientName: 'cursor', env: { MEMOREAL_DISABLE_AUTO_PAIR: '1' } }), false);
+      assert.equal(shouldAutoStartDevicePair({ connectedClientName: 'cursor', env: { MEMOREAL_AUTO_PAIR: '1' } }), true);
+      assert.equal(shouldAutoStartDevicePair({ connectedClientName: 'cursor', env: { MEMOREAL_AUTO_PAIR: 'true' } }), true);
+    });
+
+    it('returns false when connectedClientName is empty', () => {
+      assert.equal(shouldAutoStartDevicePair({ connectedClientName: '', env: {} }), false);
+    });
+
+    it('guards remote URLs in NODE_TEST_CONTEXT while allowing localhost and 127.0.0.1', () => {
+      const testEnv = { NODE_TEST_CONTEXT: '1' };
+      assert.equal(shouldAutoStartDevicePair({ connectedClientName: 'cursor', apiUrl: 'https://memoreal.kolivri.com', env: testEnv }), false);
+      assert.equal(shouldAutoStartDevicePair({ connectedClientName: 'cursor', apiUrl: 'http://127.0.0.1:8080/v1/mcp', env: testEnv }), true);
+      assert.equal(shouldAutoStartDevicePair({ connectedClientName: 'cursor', apiUrl: 'http://localhost:3000', env: testEnv }), true);
+    });
+
+    it('returns true in non-test environment for any valid connected client', () => {
+      assert.equal(shouldAutoStartDevicePair({ connectedClientName: 'cursor', apiUrl: 'https://memoreal.kolivri.com', env: {} }), true);
     });
   });
 });
