@@ -1195,6 +1195,30 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
     }
   }
 
+  const LEGACY_MEMORIA_SKILL_NAMES = [
+    'memoria-connect',
+    'memoria-doctor',
+    'memoria-sync',
+    'memoria-sync-code',
+    'memoria-wrap-up',
+  ];
+
+  function removeLegacyMemoriaCommands(baseDir) {
+    if (!baseDir) return;
+    for (const name of LEGACY_MEMORIA_SKILL_NAMES) {
+      const targets = [
+        path.join(baseDir, 'commands', `${name}.md`),
+        path.join(baseDir, 'skills', name),
+        path.join(baseDir, 'skills', `source-command-${name}`),
+      ];
+      for (const target of targets) {
+        try {
+          fs.rmSync(target, { recursive: true, force: true });
+        } catch {}
+      }
+    }
+  }
+
   function getMemorealMarkdownBlock() {
     const claudeMdPath = path.join(PACKAGE_ROOT, 'CLAUDE.md');
     if (fs.existsSync(claudeMdPath)) {
@@ -1272,6 +1296,11 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
     }
   }
 
+  const dotAgentsDir = path.join(resolvedHome, '.agents');
+  if (fs.existsSync(dotAgentsDir) || fs.existsSync(path.join(dotAgentsDir, 'skills'))) {
+    removeLegacyMemoriaCommands(dotAgentsDir);
+  }
+
   // 2. OpenCode: xdgConfig/opencode (+ legacy ~/.config/opencode and win32 appData/opencode)
   const opencodeDirs = [path.join(xdgConfig, 'opencode')];
   const legacyOpencodeDir = path.join(resolvedHome, '.config', 'opencode');
@@ -1291,6 +1320,7 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
       (opDir === opencodeDirs[0] && normalizedPreferred === 'opencode');
 
     if (shouldTouchOpencode) {
+      removeLegacyMemoriaCommands(opDir);
       const opencodePluginSrc = path.join(PACKAGE_ROOT, 'opencode', 'memoreal-hooks.js');
       const opencodePluginDest = path.join(opDir, 'plugins', 'memoreal-hooks.js');
       copyFileWithBak(opencodePluginSrc, opencodePluginDest, 0o644);
@@ -1320,6 +1350,7 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
     normalizedPreferred === 'claude';
 
   if (shouldTouchClaude) {
+    removeLegacyMemoriaCommands(claudeDir);
     const claudeSettingsPath = path.join(claudeDir, 'settings.json');
     const hooksSourcePath = path.join(PACKAGE_ROOT, 'hooks', 'hooks.json');
 
@@ -1491,6 +1522,7 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
     fs.existsSync(codexDir) || normalizedPreferred === 'codex';
 
   if (shouldTouchCodex) {
+    removeLegacyMemoriaCommands(codexDir);
     const codexAgentsMd = resolveCaseInsensitiveMdPath(codexDir, 'AGENTS.md');
     upsertMarkdownWithBak(codexAgentsMd);
 

@@ -469,6 +469,11 @@ echo ""
 echo "Installing slash commands..."
 mkdir -p "$COMMANDS_DIR" "$OPENCODE_DIR/commands"
 
+for LEGACY_CMD in memoria-connect memoria-doctor memoria-sync memoria-sync-code memoria-wrap-up; do
+  rm -f "$COMMANDS_DIR/$LEGACY_CMD.md" "$OPENCODE_DIR/commands/$LEGACY_CMD.md"
+  rm -rf "$OPENCODE_DIR/skills/$LEGACY_CMD" "$HOME/.claude/skills/$LEGACY_CMD" "$HOME/.codex/skills/$LEGACY_CMD" "$HOME/.agents/skills/$LEGACY_CMD" "$HOME/.agents/skills/source-command-$LEGACY_CMD"
+done
+
 for SKILL_DIR in "$SCRIPT_DIR/skills"/*/; do
   SKILL_NAME="$(basename "$SKILL_DIR")"
   if [ -f "$SKILL_DIR/SKILL.md" ]; then
@@ -955,7 +960,7 @@ echo "  Cloud MCP: $MEMOREAL_URL"
 echo "  Clients:   Claude Code, Cursor, Windsurf, OpenCode, Claude Desktop, Codex CLI, Gemini CLI, VS Code, Zed, Cline, Roo Code, Kilo Code, Continue, Goose, Amp"
 echo "  Config:    $CONFIG_ENV (fallback: $LEGACY_CONFIG_ENV)"
 echo "  Hooks:     $SETTINGS_JSON & $OPENCODE_DIR/plugins/memoreal-hooks.js"
-echo "  Commands:  /memoreal-connect, /memoreal-sync, /memoreal-sync-code, /memoreal-wrap-up, /memoreal-doctor (aliases: /memoria-*)"
+echo "  Commands:  /memoreal-connect, /memoreal-sync, /memoreal-sync-code, /memoreal-wrap-up, /memoreal-doctor"
 if [ -z "$MEMOREAL_API_KEY" ]; then
   if [ "$LOCAL_ONLY_MODE" = "1" ]; then
     echo "  Local Mode: Connected to local engine ($MEMOREAL_API_URL) — zero Cloud sign-in required"

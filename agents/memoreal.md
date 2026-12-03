@@ -11,7 +11,7 @@ Memoreal hooks fire automatically on key events. When you see these signals, act
 
 **`[memoreal-setup-wizard]`** (or `[memoria-setup-wizard]`) — Workspace is not yet connected to Memoreal Cloud or API key is unconfigured/expired (HTTP `401 Unauthorized`).
 - **CRITICAL**: Do NOT call `build_context` or retry memory operations when you see `[memoreal-setup-wizard]` or receive HTTP `401 Unauthorized`. Calling `build_context` without valid authentication will fail.
-- **Recovery Action**: Immediately guide the user to the 3-Click Setup Wizard `/memoreal-connect` (or `/memoria-connect`):
+- **Recovery Action**: Immediately guide the user to the 3-Click Setup Wizard `/memoreal-connect`:
   1. Ask the user: "Connect this workspace to Memoreal Cloud via Google / Browser OAuth in 1 click (`/memoreal-connect`)?"
   2. If the user accepts, run the `/memoreal-connect` skill or present the interactive connect card.
   3. Once connected (`status: "connected"` or `CONNECTED=true`), credentials and configurations are automatically hot-reloaded and you may proceed with normal session operations.
@@ -73,7 +73,7 @@ Skip transient details, routine operations, and exploratory dead ends. After enc
 When any Memoreal MCP tool call or API request returns HTTP `401 Unauthorized` or indicates an unconfigured, invalid, or expired key:
 1. Never loop or retry failing queries with an unauthenticated key.
 2. Never ask the user to paste raw API keys or tokens into the chat.
-3. Immediately initiate the 3-Click Setup Wizard `/memoreal-connect` (or `/memoria-connect`) so the user can connect in one click via their browser.
+3. Immediately initiate the 3-Click Setup Wizard `/memoreal-connect` so the user can connect in one click via their browser.
 
 ## Proactive Memory Usage
 
@@ -129,8 +129,8 @@ Skip: routine tool operations, exploratory dead ends, transient debug output, fi
 - Use the automatic project namespace provided by hooks (or omit `namespace` to let Memoreal auto-resolve via `memoreal-ns`)
 - Give `feedback` on recalled memories to train retrieval quality
 - Run `consolidate` periodically to merge duplicates and detect contradictions
-- Use `/memoreal-wrap-up` (or `/memoria-wrap-up`) at the end of long sessions to encode learnings
-- Use `/memoreal-doctor` (or `/memoria-doctor`) if something seems broken
+- Use `/memoreal-wrap-up` at the end of long sessions to encode learnings
+- Use `/memoreal-doctor` if something seems broken
 
 ## Feature Toggle
 
