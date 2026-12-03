@@ -52,8 +52,9 @@ export const wizardKeyBySession = new Map()
 
 export function isSecondaryHookSilenced(homeDir) {
   if (process.env.MEMOREAL_FORCE_UNREGISTERED === "1" || process.env.MEMORIA_FORCE_UNREGISTERED === "1") return true
-  const { apiKey } = resolveCloudConfig(homeDir)
-  return !apiKey || isUnregisteredApiKey(apiKey) || invalid401Keys.has(apiKey)
+  const cfg = resolveCloudConfig(homeDir)
+  if (cfg.localOnly) return false
+  return !cfg.apiKey || isUnregisteredApiKey(cfg.apiKey) || invalid401Keys.has(cfg.apiKey)
 }
 
 export function buildSetupWizardPrompt(ns = "", { tool = "opencode", clientName = "OpenCode" } = {}) {
@@ -179,14 +180,24 @@ export function resolveCloudConfig(
     }
   }
 
-  const rawUrl = process.env.MEMOREAL_API_URL || process.env.MEMORIA_API_URL || (!isExplicitEmptyAmbientKey ? (fileVars.MEMOREAL_API_URL || fileVars.MEMORIA_API_URL) : "") || process.env.MEMOREAL_URL || process.env.MEMORIA_URL || (!isExplicitEmptyAmbientKey ? (fileVars.MEMOREAL_URL || fileVars.MEMORIA_URL) : "") || "https://memoria.kolivri.com"
-  const candidateUrl = rawUrl.replace(/\/v1\/mcp\/?$/, "").replace(/\/+$/, "")
-  const isSafeUrl = /^https:\/\/[A-Za-z0-9._:-]+(\/[A-Za-z0-9._/-]*)?$/.test(candidateUrl) || /^http:\/\/(localhost|127\.0\.0\.1)(:[0-9]+)?(\/[A-Za-z0-9._/-]*)?$/.test(candidateUrl)
-  const apiUrl = isSafeUrl ? candidateUrl : "https://memoria.kolivri.com"
-
-  if (process.env.MEMOREAL_FORCE_UNREGISTERED === "1" || process.env.MEMORIA_FORCE_UNREGISTERED === "1") {
-    return { apiUrl, apiKey: "" }
+  const isForceUnreg = process.env.MEMOREAL_FORCE_UNREGISTERED === "1" || process.env.MEMORIA_FORCE_UNREGISTERED === "1"
+  let localOnly = false
+  if (!isForceUnreg) {
+    const rawEnvLo = process.env.MEMOREAL_LOCAL_ONLY ?? process.env.MEMORIA_LOCAL_ONLY
+    if (rawEnvLo !== undefined && String(rawEnvLo).trim() !== "") {
+      localOnly = /^(1|true)$/i.test(String(rawEnvLo).trim())
+    } else if (!isExplicitEmptyAmbientKey) {
+      const rawFileLo = fileVars.MEMOREAL_LOCAL_ONLY ?? fileVars.MEMORIA_LOCAL_ONLY
+      localOnly = /^(1|true)$/i.test(String(rawFileLo || "").trim())
+    }
   }
+
+  const rawUrl = process.env.MEMOREAL_API_URL || process.env.MEMORIA_API_URL || (!isExplicitEmptyAmbientKey ? (fileVars.MEMOREAL_API_URL || fileVars.MEMORIA_API_URL) : "") || process.env.MEMOREAL_URL || process.env.MEMORIA_URL || (!isExplicitEmptyAmbientKey ? (fileVars.MEMOREAL_URL || fileVars.MEMORIA_URL) : "") || (localOnly ? "http://127.0.0.1:3000" : "https://memoria.kolivri.com")
+  const candidateUrl = rawUrl.replace(/\/(?:v1\/)?mcp(?:\/+)?$/i, "").replace(/\/+$/, "")
+  const isSafeUrl = /^https:\/\/[A-Za-z0-9._:-]+(\/[A-Za-z0-9._/-]*)?$/.test(candidateUrl) || /^http:\/\/(localhost|127\.0\.0\.1)(:[0-9]+)?(\/[A-Za-z0-9._/-]*)?$/.test(candidateUrl)
+  const apiUrl = isSafeUrl ? candidateUrl : (localOnly ? "http://127.0.0.1:3000" : "https://memoria.kolivri.com")
+
+  if (isForceUnreg) return { apiUrl, apiKey: "", localOnly: false }
 
   const envCandidates = [process.env.MEMOREAL_API_KEY, process.env.MEMORIA_API_KEY, process.env.MEMOREAL_KEY, process.env.MEMORIA_KEY]
   let rawKey = envCandidates.find((c) => c && !isPlaceholderApiKey(c)) || ""
@@ -197,14 +208,14 @@ export function resolveCloudConfig(
   let apiKey = rawKey.trim()
   while ((apiKey.startsWith('"') && apiKey.endsWith('"')) || (apiKey.startsWith("'") && apiKey.endsWith("'"))) apiKey = apiKey.slice(1, -1).trim()
   if (isPlaceholderApiKey(apiKey) || !/^[A-Za-z0-9_.-]+$/.test(apiKey)) apiKey = ""
-  return { apiUrl, apiKey }
+  return { apiUrl, apiKey, localOnly }
 }
 
 export async function fetchSessionStartContext(cwd, homeDir) {
-  const { apiUrl, apiKey } = resolveCloudConfig(homeDir)
+  const { apiUrl, apiKey, localOnly } = resolveCloudConfig(homeDir)
   const nsInfo = resolveOpenCodeNamespaceInfo(cwd)
   const ns = nsInfo.namespace
-  if (!apiKey) return ONBOARDING_WIZARD_PROMPT
+  if (!apiKey && !localOnly) return ONBOARDING_WIZARD_PROMPT
 
   const branch = gitOutput(cwd, ["branch", "--show-current"])
   const recent = gitOutput(cwd, ["log", "--oneline", "-3"]).replace(/\n+/g, "; ")
@@ -218,7 +229,7 @@ export async function fetchSessionStartContext(cwd, homeDir) {
   if (gitParts.length > 0) query += `, context for ${gitParts.join(", ")}`
 
   const authHeaders = {
-    Authorization: `Bearer ${apiKey}`,
+    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
     "X-Memoreal-Client-Version": MEMOREAL_CLIENT_VERSION,
     "User-Agent": `@kolivri/memoreal-mcp/${MEMOREAL_CLIENT_VERSION}`,
   }
@@ -235,6 +246,7 @@ export async function fetchSessionStartContext(cwd, homeDir) {
     const healthRes = await fetch(`${apiUrl}/v1/health`, { headers: authHeaders, signal: AbortSignal.timeout(3000) })
     if (healthRes.status === 401) {
       if (apiKey) invalid401Keys.add(apiKey)
+      if (localOnly) return `[memoreal-session-start] namespace=${ns}. Health: 401.`
       return buildSetupWizardPrompt(ns, { tool: "opencode", clientName: "OpenCode" })
     }
     if (!healthRes.ok) throw new Error(`health status ${healthRes.status}`)
@@ -248,13 +260,14 @@ export async function fetchSessionStartContext(cwd, homeDir) {
     })
     if (ctxRes.status === 401) {
       if (apiKey) invalid401Keys.add(apiKey)
+      if (localOnly) return `[memoreal-session-start] namespace=${ns}. Context: 401.`
       return buildSetupWizardPrompt(ns, { tool: "opencode", clientName: "OpenCode" })
     }
     if (!ctxRes.ok) return `[memoreal-session-start] namespace=${ns}. Health: ${healthText}. Call build_context MCP tool with namespace "${ns}" and query "${query}" to load prior context.`
     const ctxText = await ctxRes.text()
     return `[memoreal-session-start] namespace=${ns}\n${healthText}\n---\n${ctxText}`
   } catch (err) {
-    if (err?.status === 401 || err?.message?.includes("401")) {
+    if (!localOnly && (err?.status === 401 || err?.message?.includes("401"))) {
       if (apiKey) invalid401Keys.add(apiKey)
       return buildSetupWizardPrompt(ns, { tool: "opencode", clientName: "OpenCode" })
     }
@@ -343,8 +356,9 @@ export const MemorealHooksPlugin = async ({ directory, client } = {}) => {
       const sessionID = input?.sessionID || "default"
       if (await checkChild(input?.sessionID)) return
       const ns = deriveNamespace(directory)
-      const currentKey = resolveCloudConfig().apiKey || ""
-      const cacheKey = `${sessionID}:${currentKey}`
+      const cfg = resolveCloudConfig()
+      const currentKey = cfg.apiKey || ""
+      const cacheKey = `${sessionID}:${currentKey}:${cfg.localOnly ? 1 : 0}`
 
       if (!sessionStartContextCache.has(cacheKey)) {
         sessionStartContextCache.set(cacheKey, await fetchSessionStartContext(directory))
@@ -414,8 +428,9 @@ export const setup = async (ctx) => {
     const sessionID = event?.sessionID || "default"
     if (await checkChild(event?.sessionID)) return
     const ns = deriveNamespace(directory)
-    const currentKey = resolveCloudConfig().apiKey || ""
-    const cacheKey = `${sessionID}:${currentKey}`
+    const cfg = resolveCloudConfig()
+    const currentKey = cfg.apiKey || ""
+    const cacheKey = `${sessionID}:${currentKey}:${cfg.localOnly ? 1 : 0}`
 
     if (!sessionStartContextCache.has(cacheKey)) {
       sessionStartContextCache.set(cacheKey, await fetchSessionStartContext(directory))
@@ -468,27 +483,10 @@ export const setup = async (ctx) => {
 }
 
 export default {
-  id: "memoreal-hooks",
-  server: MemorealHooksPlugin,
-  setup,
-  MEMOREAL_CLIENT_VERSION,
-  ONBOARDING_WIZARD_PROMPT,
-  PLACEHOLDER_KEY_REGEX,
-  isPlaceholderApiKey,
-  isUnregisteredApiKey,
-  isSecondaryHookSilenced,
-  buildSetupWizardPrompt,
-  isChildSession,
-  isChildSubagentSession,
-  derivePathNamespace,
-  sanitizeLogicalNamespace,
-  resolveOpenCodeNamespaceInfo,
-  deriveNamespace,
-  resolveCloudConfig,
-  fetchSessionStartContext,
-  buildReadSuffix,
-  buildWriteSuffix,
-  buildEditSuffix,
-  MemorealHooksPlugin,
-  MemoriaHooksPlugin,
+  id: "memoreal-hooks", server: MemorealHooksPlugin, setup, MEMOREAL_CLIENT_VERSION,
+  ONBOARDING_WIZARD_PROMPT, PLACEHOLDER_KEY_REGEX, isPlaceholderApiKey, isUnregisteredApiKey,
+  isSecondaryHookSilenced, buildSetupWizardPrompt, isChildSession, isChildSubagentSession,
+  derivePathNamespace, sanitizeLogicalNamespace, resolveOpenCodeNamespaceInfo, deriveNamespace,
+  resolveCloudConfig, fetchSessionStartContext, buildReadSuffix, buildWriteSuffix, buildEditSuffix,
+  MemorealHooksPlugin, MemoriaHooksPlugin,
 }

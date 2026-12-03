@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import child_process from 'node:child_process';
 import readline from 'node:readline';
 import {
@@ -8,6 +10,9 @@ import {
   saveMemorealConfig,
   configureDetectedIdes,
   provisionMemorealAgentAssets,
+  isLocalOnlyMode,
+  normalizeApiUrl,
+  DEFAULT_LOCAL_API_URL,
 } from './config-store.mjs';
 import {
   bootstrapProjectContext,
@@ -205,6 +210,7 @@ export function createConnectWizardController(options = {}) {
     env = process.env,
     spawnImpl,
     platform,
+    isLocalOnly,
   } = options;
 
   let state = {
@@ -265,6 +271,20 @@ export function createConnectWizardController(options = {}) {
   async function handleConnectAccount(args = {}) {
     const action = args?.action;
     const apiUrl = resolveApiUrl();
+
+    const localCheck =
+      isLocalOnly !== undefined
+        ? (typeof isLocalOnly === 'function' ? isLocalOnly() : Boolean(isLocalOnly))
+        : isLocalOnlyMode({ homeDir, env });
+    if (localCheck && args?.force_cloud !== true) {
+      return {
+        status: 'already_connected',
+        local_only: true,
+        api_url: apiUrl,
+        message:
+          'Memoreal is connected to your local engine (MEMOREAL_LOCAL_ONLY=1 — no Cloud sign-in required).',
+      };
+    }
 
     // 1. Status action
     if (action === 'status') {
@@ -684,11 +704,16 @@ export async function runCliSetupWizard(options = {}) {
   let cliApiUrl = '';
   let cliKey = '';
   let cliTool = '';
+  let cliLocal = null;
   let showHelp = false;
 
   for (let i = 0; i < rawArgs.length; i++) {
     const arg = rawArgs[i];
-    if (arg === '--browser') {
+    if (arg === '--local') {
+      cliLocal = true;
+    } else if (arg === '--cloud') {
+      cliLocal = false;
+    } else if (arg === '--browser') {
       cliBrowser = true;
     } else if (arg === '--no-browser') {
       cliBrowser = false;
@@ -719,6 +744,8 @@ export async function runCliSetupWizard(options = {}) {
     output.write(
       'Usage: memoreal-mcp setup|init [options]\n\n' +
       'Options:\n' +
+      '  --local             Configure for local-only engine (MEMOREAL_LOCAL_ONLY=1, zero Cloud key)\n' +
+      '  --cloud             Force Cloud mode (overriding saved local-only config)\n' +
       '  --browser           Non-interactive browser OAuth device pairing\n' +
       '  --no-browser        Do not launch browser automatically\n' +
       '  --no-bootstrap      Skip automatic repo cold-start memory indexing\n' +
@@ -732,6 +759,78 @@ export async function runCliSetupWizard(options = {}) {
 
   const effectiveApiUrl = resolveEffectiveApiUrl(cliApiUrl, { homeDir, env });
   const toolSlug = normalizeClientToolSlug(cliTool);
+
+  const isLocal =
+    cliLocal === true ||
+    (cliLocal !== false && !cliKey && cliBrowser !== true && isLocalOnlyMode({ homeDir, env }));
+
+  if (isLocal) {
+    const resolvedHome = resolveHomeDir({ homeDir, env });
+    const localUrl = normalizeApiUrl(cliApiUrl) || DEFAULT_LOCAL_API_URL;
+    const mcpUrl = localUrl.endsWith('/v1/mcp') ? localUrl : `${localUrl}/v1/mcp`;
+    const configContent =
+      `MEMOREAL_LOCAL_ONLY="1"\n` +
+      `MEMORIA_LOCAL_ONLY="1"\n` +
+      `MEMOREAL_URL="${mcpUrl}"\n` +
+      `MEMOREAL_API_URL="${localUrl}"\n` +
+      `MEMORIA_URL="${mcpUrl}"\n` +
+      `MEMORIA_API_URL="${localUrl}"\n`;
+
+    const memorealDir = path.join(resolvedHome, '.memoreal');
+    const memoriaDir = path.join(resolvedHome, '.memoria');
+
+    function writeLocalConfig(targetDir) {
+      fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+      try { fs.chmodSync(targetDir, 0o700); } catch {}
+      const targetFile = path.join(targetDir, 'config.env');
+      fs.writeFileSync(targetFile, configContent, { mode: 0o600 });
+      try { fs.chmodSync(targetFile, 0o600); } catch {}
+      return targetFile;
+    }
+
+    const primaryConfig = writeLocalConfig(memorealDir);
+    let isSame = false;
+    try {
+      if (fs.existsSync(memoriaDir)) {
+        if (fs.realpathSync(memorealDir) === fs.realpathSync(memoriaDir)) {
+          isSame = true;
+        }
+      }
+    } catch {}
+    if (!isSame) {
+      writeLocalConfig(memoriaDir);
+    }
+
+    output.write('\nConfiguring Memoreal for local-only engine...\n');
+    const ides = configureDetectedIdes({
+      apiKey: '',
+      apiUrl: localUrl,
+      homeDir: resolvedHome,
+      env,
+      preferredTool: toolSlug,
+      platform,
+    });
+
+    const targetProjectDir = options.projectDir ?? (options.homeDir ? options.homeDir : process.cwd());
+    const assets = provisionMemorealAgentAssets({
+      homeDir: resolvedHome,
+      projectDir: targetProjectDir,
+      env,
+      preferredTool: toolSlug,
+      platform,
+    });
+
+    printSummary(output, localUrl, primaryConfig, ides.updated);
+
+    return {
+      ok: true,
+      localOnly: true,
+      apiUrl: localUrl,
+      configPath: primaryConfig,
+      updatedIdes: ides.updated,
+      provisionedAssets: assets?.provisioned || [],
+    };
+  }
 
   let mode = null;
   let enteredKey = '';

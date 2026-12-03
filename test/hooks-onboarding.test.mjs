@@ -9,6 +9,7 @@ import http from "node:http"
 import {
   isPlaceholderApiKey as isPlaceholderDirect,
   ONBOARDING_WIZARD_PROMPT as ONBOARDING_PROMPT_DIRECT,
+  isSecondaryHookSilenced as isSecondaryHookSilencedDirect,
   resolveCloudConfig,
   fetchSessionStartContext,
   buildReadSuffix,
@@ -20,6 +21,8 @@ import {
   MemorealHooksPlugin,
   setup,
 } from "../opencode/memoreal-hooks.js"
+import { createMemorealMcpService } from "../src/server.mjs"
+import { runCliSetupWizard, createConnectWizardController } from "../src/wizard.mjs"
 import memorealDefault from "../opencode/memoreal-hooks.js"
 
 import {
@@ -1902,6 +1905,566 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
       assert.match(shRes.stdout, /client_name: "Claude Code"/)
       assert.match(shRes.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?tool=claude-code/)
       assert.match(shRes.stdout, /https:\/\/memoreal\.kolivri\.com\/connect\?code=XXXX-YYYY/)
+    })
+  })
+
+  describe("WS-1: Keyless Local-Only Execution (MEMOREAL_LOCAL_ONLY=1)", () => {
+    const hookScriptPath = path.resolve("bin/memoreal-hook.mjs")
+
+    function spawnAsync(file, args, env) {
+      return new Promise((resolve, reject) => {
+        const child = cp.spawn(file, args, {
+          env,
+          stdio: ["ignore", "pipe", "pipe"],
+        })
+        let stdout = ""
+        let stderr = ""
+        child.stdout.on("data", (d) => {
+          stdout += d
+        })
+        child.stderr.on("data", (d) => {
+          stderr += d
+        })
+        child.on("error", reject)
+        child.on("close", (code) => {
+          resolve({ status: code, stdout, stderr })
+        })
+      })
+    }
+
+    test("opencode/memoreal-hooks.js line count is strictly < 500 lines", () => {
+      const hooksFile = path.resolve("opencode/memoreal-hooks.js")
+      const lines = fs.readFileSync(hooksFile, "utf8").split(/\r?\n/)
+      assert.ok(lines.length < 500, `Expected < 500 lines, got ${lines.length}`)
+    })
+
+    test("resolveCloudConfig returns localOnly: true, apiUrl: 127.0.0.1:3000, and apiKey: '' with env or config.env", () => {
+      // 1. Env flag
+      process.env.MEMOREAL_LOCAL_ONLY = "1"
+      const cfg1 = resolveCloudConfig(tempHome)
+      assert.equal(cfg1.localOnly, true)
+      assert.equal(cfg1.apiKey, "")
+      assert.equal(cfg1.apiUrl, "http://127.0.0.1:3000")
+
+      // 2. Config.env file
+      delete process.env.MEMOREAL_LOCAL_ONLY
+      const cfgDir = path.join(tempHome, ".memoreal")
+      fs.mkdirSync(cfgDir, { recursive: true })
+      fs.writeFileSync(path.join(cfgDir, "config.env"), 'MEMOREAL_LOCAL_ONLY="1"\n')
+
+      const cfg2 = resolveCloudConfig(tempHome)
+      assert.equal(cfg2.localOnly, true)
+      assert.equal(cfg2.apiKey, "")
+      assert.equal(cfg2.apiUrl, "http://127.0.0.1:3000")
+
+      // 3. Custom local URL preserved
+      fs.writeFileSync(path.join(cfgDir, "config.env"), 'MEMOREAL_LOCAL_ONLY="1"\nMEMOREAL_API_URL="http://127.0.0.1:8080"\n')
+      const cfg3 = resolveCloudConfig(tempHome)
+      assert.equal(cfg3.localOnly, true)
+      assert.equal(cfg3.apiUrl, "http://127.0.0.1:8080")
+    })
+
+    test("isSecondaryHookSilenced returns false when localOnly is true even with empty API key", () => {
+      process.env.MEMOREAL_LOCAL_ONLY = "1"
+      assert.equal(isSecondaryHookSilencedDirect(tempHome), false)
+      assert.notEqual(buildReadSuffix("README.md", "my-ns", tempHome), "")
+      assert.notEqual(buildWriteSuffix("src/main.ts", "my-ns", tempHome), "")
+      assert.notEqual(buildEditSuffix("src/main.ts", "my-ns", tempHome), "")
+    })
+
+    test("fetchSessionStartContext queries local /v1/health + /v1/memories/context without Authorization header and never emits wizard prompt", async () => {
+      const receivedHeaders = []
+      const server = http.createServer((req, res) => {
+        receivedHeaders.push({ url: req.url, headers: req.headers })
+        if (req.url === "/v1/health") {
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ status: "ok", engine: "local-rust" }))
+          return
+        }
+        if (req.url === "/v1/memories/context") {
+          res.writeHead(200, { "Content-Type": "text/plain" })
+          res.end("Local memories context retrieved successfully")
+          return
+        }
+        res.writeHead(404)
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+      const localApiUrl = `http://127.0.0.1:${port}`
+
+      try {
+        process.env.MEMOREAL_LOCAL_ONLY = "1"
+        process.env.MEMOREAL_API_URL = localApiUrl
+        delete process.env.MEMOREAL_API_KEY
+
+        const ctx = await fetchSessionStartContext(process.cwd(), tempHome)
+        assert.ok(ctx.includes("[memoreal-session-start]"))
+        assert.ok(ctx.includes("local-rust"))
+        assert.ok(ctx.includes("Local memories context retrieved successfully"))
+        assert.doesNotMatch(ctx, /\[memoreal-setup-wizard\]/)
+        assert.doesNotMatch(ctx, /Memoreal Cloud is not yet connected/)
+
+        // Verify headers omitted Authorization
+        assert.ok(receivedHeaders.length >= 2)
+        for (const req of receivedHeaders) {
+          assert.equal(req.headers.authorization, undefined, `Authorization header should be omitted, found: ${req.headers.authorization}`)
+        }
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+
+    test("bin/memoreal-hook.mjs SessionStart queries local engine without Authorization header and never emits wizard prompt", async () => {
+      const receivedHeaders = []
+      const server = http.createServer((req, res) => {
+        receivedHeaders.push({ url: req.url, headers: req.headers })
+        req.resume()
+        if (req.url === "/v1/health") {
+          const payload = JSON.stringify({ status: "ok", engine: "local-rust" })
+          res.writeHead(200, {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(payload),
+            Connection: "close",
+          })
+          res.end(payload)
+          return
+        }
+        if (req.url === "/v1/memories/context") {
+          const payload = "Local context payload"
+          res.writeHead(200, {
+            "Content-Type": "text/plain",
+            "Content-Length": Buffer.byteLength(payload),
+            Connection: "close",
+          })
+          res.end(payload)
+          return
+        }
+        res.writeHead(404, { Connection: "close" })
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+      const localApiUrl = `http://127.0.0.1:${port}`
+
+      try {
+        const res = await spawnAsync(process.execPath, [hookScriptPath, "SessionStart"], {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_LOCAL_ONLY: "1",
+          MEMOREAL_API_URL: localApiUrl,
+          MEMOREAL_API_KEY: "",
+          MEMORIA_API_KEY: "",
+          no_proxy: "*",
+          NO_PROXY: "*",
+        })
+
+        assert.equal(res.status, 0)
+        assert.equal(res.stderr, "")
+        assert.ok(res.stdout.includes("local-rust"))
+        assert.ok(res.stdout.includes("Local context payload"))
+        assert.doesNotMatch(res.stdout, /\[memoreal-setup-wizard\]/)
+        assert.doesNotMatch(res.stdout, /Memoreal Cloud is not yet connected/)
+
+        assert.ok(receivedHeaders.length >= 2)
+        for (const req of receivedHeaders) {
+          assert.equal(req.headers.authorization, undefined, "bin/memoreal-hook.mjs must omit Authorization header")
+        }
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+
+    test("src/server.mjs: keyless local-mode forwards RPC without Authorization header and connect_account returns already_connected", async () => {
+      let rpcHeaders = null
+      let rpcBody = null
+      const server = http.createServer((req, res) => {
+        rpcHeaders = req.headers
+        let body = ""
+        req.on("data", (c) => { body += c })
+        req.on("end", () => {
+          try { rpcBody = JSON.parse(body) } catch {}
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: rpcBody?.id || 1, result: { status: "local-ok" } }))
+        })
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+      const localApiUrl = `http://127.0.0.1:${port}`
+
+      try {
+        const service = createMemorealMcpService({
+          apiUrl: localApiUrl,
+          apiKey: "",
+          homeDir: tempHome,
+          env: {
+            ...process.env,
+            MEMOREAL_LOCAL_ONLY: "1",
+            MEMOREAL_API_KEY: "",
+          },
+        })
+
+        // 1. connect_account tool
+        const connectRes = await service.callTool("connect_account", { action: "status" })
+        assert.equal(connectRes.status, "already_connected")
+        assert.equal(connectRes.local_only, true)
+        assert.match(connectRes.message, /MEMOREAL_LOCAL_ONLY=1/)
+
+        // 2. RPC call without API key forwards to local server without Authorization header
+        const healthRes = await service.callTool("health", {})
+        assert.equal(healthRes.status, "local-ok")
+        assert.equal(rpcHeaders.authorization, undefined, "Local RPC must omit authorization header")
+
+        // 3. resources/templates/list returns empty templates
+        const tmplRes = await service.handleJsonRpcMessage({ jsonrpc: "2.0", id: 42, method: "resources/templates/list" })
+        assert.deepEqual(tmplRes.result, { resourceTemplates: [] })
+
+        service.close()
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+
+    test("hooks/hooks.json: SessionStart and all 9 secondary hooks work keylessly when MEMOREAL_LOCAL_ONLY=1 without emitting WIZARD_MSG", async () => {
+      const hooksJsonPath = path.resolve("hooks/hooks.json")
+      const hooksData = JSON.parse(fs.readFileSync(hooksJsonPath, "utf8"))
+
+      const server = http.createServer((req, res) => {
+        req.resume()
+        if (req.url === "/v1/health") {
+          const payload = JSON.stringify({ status: "ok", engine: "local-rust" })
+          res.writeHead(200, {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(payload),
+            Connection: "close",
+          })
+          res.end(payload)
+          return
+        }
+        if (req.url === "/v1/memories/context") {
+          const payload = "Local memory context from hooks.json"
+          res.writeHead(200, {
+            "Content-Type": "text/plain",
+            "Content-Length": Buffer.byteLength(payload),
+            Connection: "close",
+          })
+          res.end(payload)
+          return
+        }
+        res.writeHead(404, { Connection: "close" })
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+      const localApiUrl = `http://127.0.0.1:${port}`
+
+      try {
+        const localEnv = {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_LOCAL_ONLY: "1",
+          MEMOREAL_API_URL: localApiUrl,
+          MEMOREAL_API_KEY: "",
+          MEMORIA_API_KEY: "",
+          no_proxy: "*",
+          NO_PROXY: "*",
+        }
+
+        // 1. SessionStart
+        const startCmd = hooksData.hooks.SessionStart[0].hooks[0].command
+        const startRes = await spawnAsync("sh", ["-c", startCmd], localEnv)
+        assert.equal(startRes.status, 0)
+        assert.equal(startRes.stderr, "")
+        assert.match(startRes.stdout, /local-rust/)
+        assert.match(startRes.stdout, /Local memory context from hooks\.json/)
+        assert.doesNotMatch(startRes.stdout, /\[memoreal-setup-wizard\]/)
+        assert.doesNotMatch(startRes.stdout, /Memoreal Cloud is not yet connected/)
+
+        // 2. All 9 secondary hooks emit prompts instead of exiting early on empty API_KEY
+        const secondary = [
+          { name: "PreCompact", cmd: hooksData.hooks.PreCompact[0].hooks[0].command, match: /\[memoreal-pre-compact\]/ },
+          { name: "PostCompact", cmd: hooksData.hooks.PostCompact[0].hooks[0].command, match: /\[memoreal-post-compact\]/ },
+          {
+            name: "UserPromptSubmit",
+            cmd: hooksData.hooks.UserPromptSubmit[0].hooks[0].command,
+            stdin: JSON.stringify({ prompt: "no, that is wrong, stop" }),
+            match: /\[memoreal-correction\]/,
+          },
+          {
+            name: "PostToolUse TaskCreate",
+            cmd: hooksData.hooks.PostToolUse.find((h) => h.matcher === "TaskCreate").hooks[0].command,
+            match: /\[memoreal-encode-task\]/,
+          },
+          {
+            name: "PostToolUse Write",
+            cmd: hooksData.hooks.PostToolUse.find((h) => h.matcher === "Write").hooks[0].command,
+            stdin: JSON.stringify({ tool_input: { file_path: "src/main.ts" } }),
+            match: /\[memoreal-encode-code\]/,
+          },
+          {
+            name: "PostToolUse Edit",
+            cmd: hooksData.hooks.PostToolUse.find((h) => h.matcher === "Edit").hooks[0].command,
+            stdin: JSON.stringify({ tool_input: { file_path: "src/main.ts" } }),
+            match: /\[memoreal-encode-code\]/,
+          },
+          {
+            name: "PostToolUse Read",
+            cmd: hooksData.hooks.PostToolUse.find((h) => h.matcher === "Read").hooks[0].command,
+            stdin: JSON.stringify({ tool_input: { file_path: "README.md" } }),
+            match: /\[memoreal-recall-doc\]/,
+          },
+          { name: "TaskCompleted", cmd: hooksData.hooks.TaskCompleted[0].hooks[0].command, match: /\[memoreal-update-task\]/ },
+          { name: "Stop", cmd: hooksData.hooks.Stop[0].hooks[0].command, match: /\[memoreal-session-end\]/ },
+        ]
+
+        for (const { name, cmd, stdin, match } of secondary) {
+          const res = cp.spawnSync("sh", ["-c", cmd], {
+            input: stdin || "",
+            env: localEnv,
+            encoding: "utf8",
+          })
+          assert.equal(res.status, 0, `Hook ${name} failed with status ${res.status}: ${res.stderr}`)
+          assert.equal(res.stderr, "", `Hook ${name} produced stderr: ${res.stderr}`)
+          assert.match(res.stdout, match, `Hook ${name} should have emitted prompt matching ${match}`)
+        }
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+
+    test("MEMOREAL_LOCAL_ONLY=0 in env overrides MEMOREAL_LOCAL_ONLY=\"1\" in config.env across all 3 runners", async () => {
+      const hooksJsonPath = path.resolve("hooks/hooks.json")
+      const hooksData = JSON.parse(fs.readFileSync(hooksJsonPath, "utf8"))
+
+      const cfgDir = path.join(tempHome, ".memoreal")
+      fs.mkdirSync(cfgDir, { recursive: true })
+      fs.writeFileSync(path.join(cfgDir, "config.env"), 'MEMOREAL_LOCAL_ONLY="1"\n')
+
+      process.env.MEMOREAL_LOCAL_ONLY = "0"
+      delete process.env.MEMOREAL_API_KEY
+      delete process.env.MEMORIA_API_KEY
+
+      // 1. opencode/memoreal-hooks.js resolveCloudConfig
+      const cfg = resolveCloudConfig(tempHome)
+      assert.equal(cfg.localOnly, false, "opencode/memoreal-hooks.js: env 0 must override config.env 1")
+
+      // 2. bin/memoreal-hook.mjs SessionStart emits wizard prompt (unregistered)
+      const hookRes = cp.spawnSync(process.execPath, [hookScriptPath, "SessionStart"], {
+        env: {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_LOCAL_ONLY: "0",
+          MEMOREAL_API_KEY: "",
+          MEMORIA_API_KEY: "",
+        },
+        encoding: "utf8",
+      })
+      assert.equal(hookRes.status, 0)
+      assert.match(hookRes.stdout, /\[memoreal-setup-wizard\]/, "bin/memoreal-hook.mjs: env 0 must override config.env 1")
+
+      // 3. hooks/hooks.json SessionStart emits wizard prompt
+      const startCmd = hooksData.hooks.SessionStart[0].hooks[0].command
+      const shRes = cp.spawnSync("sh", ["-c", startCmd], {
+        env: {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_LOCAL_ONLY: "0",
+          MEMOREAL_API_KEY: "",
+          MEMORIA_API_KEY: "",
+        },
+        encoding: "utf8",
+      })
+      assert.equal(shRes.status, 0)
+      assert.match(shRes.stdout, /\[memoreal-setup-wizard\]/, "hooks/hooks.json: env 0 must override config.env 1")
+    })
+
+    test("URL normalization: https://mcp.memoreal.kolivri.com/mcp strips /mcp across all 3 hook runners", async () => {
+      const hooksJsonPath = path.resolve("hooks/hooks.json")
+      const hooksData = JSON.parse(fs.readFileSync(hooksJsonPath, "utf8"))
+
+      process.env.MEMOREAL_API_URL = "https://mcp.memoreal.kolivri.com/mcp"
+      delete process.env.MEMOREAL_LOCAL_ONLY
+
+      // 1. opencode/memoreal-hooks.js
+      const cfgOpenCode = resolveCloudConfig(tempHome)
+      assert.equal(cfgOpenCode.apiUrl, "https://mcp.memoreal.kolivri.com")
+
+      // 2. bin/memoreal-hook.mjs
+      const hookModule = await import("../bin/memoreal-hook.mjs")
+      const cfgHook = hookModule.resolveCloudConfig(tempHome)
+      assert.equal(cfgHook.apiUrl, "https://mcp.memoreal.kolivri.com")
+
+      // 3. hooks/hooks.json: verify via mock local server that /mcp was stripped from API_URL
+      let receivedUrl = ""
+      const server = http.createServer((req, res) => {
+        req.resume()
+        receivedUrl = req.url
+        res.writeHead(401, { "Content-Type": "application/json", Connection: "close" })
+        res.end(JSON.stringify({ error: "Unauthorized" }))
+      })
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+
+      try {
+        const startCmd = hooksData.hooks.SessionStart[0].hooks[0].command
+        await spawnAsync("sh", ["-c", startCmd], {
+          ...process.env,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_KEY: "mem_dev_test_url_normalization",
+          MEMOREAL_API_URL: `http://127.0.0.1:${port}/mcp`,
+          no_proxy: "*",
+          NO_PROXY: "*",
+        })
+        assert.equal(receivedUrl, "/v1/health", "SessionStart must strip /mcp before appending /v1/health")
+      } finally {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+
+    test("mid-session switch from unregistered to MEMOREAL_LOCAL_ONLY=1 hot-reloads context in MemorealHooksPlugin & setup", async () => {
+      const server = http.createServer((req, res) => {
+        req.resume()
+        if (req.url === "/v1/health") {
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ status: "ok", engine: "local-rust" }))
+          return
+        }
+        if (req.url === "/v1/memories/context") {
+          res.writeHead(200, { "Content-Type": "text/plain" })
+          res.end("Hot reloaded local context")
+          return
+        }
+        res.writeHead(404)
+        res.end()
+      })
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const port = server.address().port
+      const localApiUrl = `http://127.0.0.1:${port}`
+
+      let cleanup = null
+      try {
+        delete process.env.MEMOREAL_API_KEY
+        delete process.env.MEMOREAL_LOCAL_ONLY
+
+        // --- 1. MemorealHooksPlugin ---
+        const plugin = await MemorealHooksPlugin({ directory: tempHome })
+        const sessionID = "ses-hot-reload-test"
+
+        // Turn 1: unregistered -> emits ONBOARDING_WIZARD_PROMPT
+        const turn1Output = { system: [] }
+        await plugin["experimental.chat.system.transform"]({ sessionID }, turn1Output)
+        assert.equal(turn1Output.system.length, 1)
+        assert.match(turn1Output.system[0], /Memoreal Cloud is not yet connected/)
+
+        // Mid-session switch: user configures local mode!
+        process.env.MEMOREAL_LOCAL_ONLY = "1"
+        process.env.MEMOREAL_API_URL = localApiUrl
+
+        // Turn 2: cache key now includes :1 -> hot reloads immediately!
+        const turn2Output = { system: [] }
+        await plugin["experimental.chat.system.transform"]({ sessionID }, turn2Output)
+        assert.ok(turn2Output.system.length > 0)
+        assert.ok(turn2Output.system.some((s) => typeof s === "string" && s.includes("Hot reloaded local context")))
+
+        // --- 2. setup (V2) ---
+        delete process.env.MEMOREAL_LOCAL_ONLY
+        const hooksRegistered = new Map()
+        const mockCtx = {
+          location: { directory: tempHome },
+          session: {
+            hook: async (name, handler) => {
+              hooksRegistered.set(`session.${name}`, handler)
+            },
+          },
+          tool: { hook: async () => {} },
+          event: { subscribe: async function* () {} },
+        }
+        cleanup = await setup(mockCtx)
+        const contextHook = hooksRegistered.get("session.context")
+        const sessionID2 = "ses-hot-reload-setup"
+
+        // Turn 1: unregistered
+        const event1 = { sessionID: sessionID2, system: [] }
+        await contextHook(event1)
+        assert.equal(event1.system.length, 1)
+        assert.match(event1.system[0].text, /Memoreal Cloud is not yet connected/)
+
+        // Switch to local mode
+        process.env.MEMOREAL_LOCAL_ONLY = "1"
+
+        // Turn 2: hot reloaded
+        const event2 = { sessionID: sessionID2, system: [] }
+        await contextHook(event2)
+        assert.ok(event2.system.length > 0)
+        assert.ok(event2.system.some((s) => s.text?.includes("Hot reloaded local context")))
+      } finally {
+        if (typeof cleanup === "function") cleanup()
+        delete process.env.MEMOREAL_LOCAL_ONLY
+        delete process.env.MEMOREAL_API_URL
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections()
+        }
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+
+    test("src/wizard.mjs: runCliSetupWizard with --local writes config.env and createConnectWizardController returns already_connected", async () => {
+      let outputBuffer = ""
+      const mockOutput = {
+        write: (chunk) => {
+          outputBuffer += chunk
+        },
+      }
+      const res = await runCliSetupWizard({
+        argv: ["setup", "--local"],
+        output: mockOutput,
+        homeDir: tempHome,
+      })
+      assert.equal(res.ok, true)
+      assert.equal(res.localOnly, true)
+      assert.equal(res.apiUrl, "http://127.0.0.1:3000")
+      assert.ok(fs.existsSync(res.configPath))
+      const content = fs.readFileSync(res.configPath, "utf8")
+      assert.match(content, /MEMOREAL_LOCAL_ONLY="1"/)
+      assert.match(content, /MEMORIA_LOCAL_ONLY="1"/)
+      assert.match(content, /http:\/\/127\.0\.0\.1:3000\/v1\/mcp/)
+
+      const controller = createConnectWizardController({
+        homeDir: tempHome,
+      })
+      const connectRes = await controller.handleConnectAccount({ action: "status" })
+      assert.equal(connectRes.status, "already_connected")
+      assert.equal(connectRes.local_only, true)
+      assert.match(connectRes.message, /MEMOREAL_LOCAL_ONLY=1/)
+      controller.close()
+
+      const cloudController = createConnectWizardController({
+        homeDir: tempHome,
+        isLocalOnly: () => false,
+      })
+      const statusRes = await cloudController.handleConnectAccount({ action: "status" })
+      assert.notEqual(statusRes.status, "already_connected")
+      cloudController.close()
     })
   })
 })

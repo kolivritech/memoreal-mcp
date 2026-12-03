@@ -851,4 +851,260 @@ sys.stdout.write(json.dumps({
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }
   });
+
+  it('install.sh --local provisions loopback endpoints without API key prompt, persists MEMOREAL_LOCAL_ONLY="1", and preserves settings on re-run', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-install-local-'));
+    try {
+      const result = spawnSync('bash', [installShPath, '--local'], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(result.status, 0, `install.sh --local failed:\n${result.stderr}`);
+
+      const cfgPath = path.join(tmpHome, '.memoreal', 'config.env');
+      const legacyCfgPath = path.join(tmpHome, '.memoria', 'config.env');
+      assert.ok(fs.existsSync(cfgPath));
+      assert.ok(fs.existsSync(legacyCfgPath));
+      assert.equal(fs.statSync(cfgPath).mode & 0o777, 0o600);
+
+      const cfgText = fs.readFileSync(cfgPath, 'utf-8');
+      assert.match(cfgText, /MEMOREAL_LOCAL_ONLY="1"/);
+      assert.match(cfgText, /MEMORIA_LOCAL_ONLY="1"/);
+      assert.match(cfgText, /MEMOREAL_URL="http:\/\/127\.0\.0\.1:3000\/v1\/mcp"/);
+      assert.match(cfgText, /MEMOREAL_API_URL="http:\/\/127\.0\.0\.1:3000"/);
+
+      const opencodeJsonPath = path.join(tmpHome, '.config', 'opencode', 'opencode.json');
+      assert.ok(fs.existsSync(opencodeJsonPath));
+      const opencodeJson = JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf-8'));
+      assert.equal(opencodeJson.mcp.memoreal.url, 'http://127.0.0.1:3000/v1/mcp');
+      assert.equal(opencodeJson.mcp.memoreal.headers, undefined);
+
+      const cursorJsonPath = path.join(tmpHome, '.cursor', 'mcp.json');
+      assert.ok(fs.existsSync(cursorJsonPath));
+      const cursorJson = JSON.parse(fs.readFileSync(cursorJsonPath, 'utf-8'));
+      assert.equal(cursorJson.mcpServers.memoreal.url, 'http://127.0.0.1:3000/v1/mcp');
+      assert.equal(cursorJson.mcpServers.memoreal.headers, undefined);
+
+      // Re-run without flags or env vars should preserve MEMOREAL_LOCAL_ONLY and local URL
+      const rerunResult = spawnSync('bash', [installShPath], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(rerunResult.status, 0, `rerun failed:\n${rerunResult.stderr}`);
+      const rerunCfgText = fs.readFileSync(cfgPath, 'utf-8');
+      assert.match(rerunCfgText, /MEMOREAL_LOCAL_ONLY="1"/);
+      assert.match(rerunCfgText, /MEMOREAL_URL="http:\/\/127\.0\.0\.1:3000\/v1\/mcp"/);
+
+      // Explicit --cloud switch restores cloud endpoints
+      const cloudResult = spawnSync('bash', [installShPath, '--cloud'], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(cloudResult.status, 0, `--cloud failed:\n${cloudResult.stderr}`);
+      const cloudCfgText = fs.readFileSync(cfgPath, 'utf-8');
+      assert.ok(!cloudCfgText.includes('MEMOREAL_LOCAL_ONLY="1"'));
+      assert.match(cloudCfgText, /MEMOREAL_URL="https:\/\/memoreal\.kolivri\.com\/v1\/mcp"/);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('install.sh --local strips trailing /v1/mcp and /mcp from MEMOREAL_API_URL and supports case-insensitive MEMOREAL_LOCAL_ONLY', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-install-strip-'));
+    try {
+      const result = spawnSync('bash', [installShPath, '--local'], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          MEMOREAL_API_URL: 'http://127.0.0.1:3000/v1/mcp',
+          MEMOREAL_LOCAL_ONLY: 'True',
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(result.status, 0, `install.sh failed:\n${result.stderr}`);
+
+      const cfgPath = path.join(tmpHome, '.memoreal', 'config.env');
+      assert.ok(fs.existsSync(cfgPath));
+      const cfgText = fs.readFileSync(cfgPath, 'utf-8');
+      assert.match(cfgText, /MEMOREAL_LOCAL_ONLY="1"/);
+      assert.match(cfgText, /MEMOREAL_URL="http:\/\/127\.0\.0\.1:3000\/v1\/mcp"/);
+      assert.match(cfgText, /MEMOREAL_API_URL="http:\/\/127\.0\.0\.1:3000"/);
+      assert.ok(!cfgText.includes('/v1/mcp/v1/mcp'), 'Must never produce double /v1/mcp');
+
+      const opencodeJsonPath = path.join(tmpHome, '.config', 'opencode', 'opencode.json');
+      assert.ok(fs.existsSync(opencodeJsonPath));
+      const opencodeJson = JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf-8'));
+      assert.equal(opencodeJson.mcp.memoreal.url, 'http://127.0.0.1:3000/v1/mcp');
+
+      const cursorJsonPath = path.join(tmpHome, '.cursor', 'mcp.json');
+      assert.ok(fs.existsSync(cursorJsonPath));
+      const cursorJson = JSON.parse(fs.readFileSync(cursorJsonPath, 'utf-8'));
+      assert.equal(cursorJson.mcpServers.memoreal.url, 'http://127.0.0.1:3000/v1/mcp');
+
+      // Case-insensitive MEMOREAL_LOCAL_ONLY="False" in env overrides saved config
+      const falseResult = spawnSync('bash', [installShPath], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          MEMOREAL_LOCAL_ONLY: 'False',
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(falseResult.status, 0, `install.sh with False failed:\n${falseResult.stderr}`);
+      const falseCfgText = fs.readFileSync(cfgPath, 'utf-8');
+      assert.ok(!falseCfgText.includes('MEMOREAL_LOCAL_ONLY="1"'));
+      assert.match(falseCfgText, /MEMOREAL_URL="https:\/\/memoreal\.kolivri\.com\/v1\/mcp"/);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('install.sh Cloud mode preserves existing local memoria entries across opencode, cursor, continue, and zed (both jq and node fallbacks)', () => {
+    for (const noJq of ['0', '1']) {
+      const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), `memoreal-install-preserve-nojq${noJq}-`));
+      try {
+        const opencodeJsonPath = path.join(tmpHome, '.config', 'opencode', 'opencode.json');
+        fs.mkdirSync(path.dirname(opencodeJsonPath), { recursive: true });
+        fs.writeFileSync(opencodeJsonPath, JSON.stringify({
+          $schema: 'https://opencode.ai/config.json',
+          mcp: {
+            memoria: {
+              type: 'remote',
+              url: 'http://localhost:3000/v1/mcp',
+              enabled: true,
+            },
+          },
+        }, null, 2));
+
+        const cursorJsonPath = path.join(tmpHome, '.cursor', 'mcp.json');
+        fs.mkdirSync(path.dirname(cursorJsonPath), { recursive: true });
+        fs.writeFileSync(cursorJsonPath, JSON.stringify({
+          mcpServers: {
+            memoria: {
+              command: '~/.memoria/bin/memoria',
+              args: ['serve', '--port', '3000'],
+            },
+          },
+        }, null, 2));
+
+        const continueJsonPath = path.join(tmpHome, '.continue', 'mcpServers', 'memoria.json');
+        fs.mkdirSync(path.dirname(continueJsonPath), { recursive: true });
+        fs.writeFileSync(continueJsonPath, JSON.stringify({
+          name: 'memoria',
+          type: 'http',
+          url: 'http://127.0.0.1:3000/v1/mcp',
+          mcpServers: {
+            memoria: {
+              type: 'http',
+              url: 'http://127.0.0.1:3000/v1/mcp',
+            },
+          },
+        }, null, 2));
+
+        const zedJsonPath = path.join(tmpHome, '.config', 'zed', 'settings.json');
+        fs.mkdirSync(path.dirname(zedJsonPath), { recursive: true });
+        fs.writeFileSync(zedJsonPath, JSON.stringify({
+          context_servers: {
+            memoria: {
+              url: 'http://localhost:3000/v1/mcp',
+            },
+          },
+        }, null, 2));
+
+        const testKey = 'mem_dev_cloud_123';
+        const result = spawnSync('bash', [installShPath], {
+          env: {
+            ...process.env,
+            HOME: tmpHome,
+            MEMOREAL_API_KEY: testKey,
+            MEMOREAL_NO_JQ: noJq,
+            MEMOREAL_NONINTERACTIVE: '1',
+            MEMOREAL_SKIP_CLAUDE_CLI: '1',
+          },
+          encoding: 'utf-8',
+        });
+        assert.equal(result.status, 0, `install.sh failed (noJq=${noJq}):\n${result.stderr}`);
+
+        // opencode.json check
+        const opencodeDoc = JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf-8'));
+        assert.equal(opencodeDoc.mcp.memoreal.url, 'https://memoreal.kolivri.com/v1/mcp');
+        assert.equal(opencodeDoc.mcp.memoreal.headers?.Authorization, `Bearer ${testKey}`);
+        assert.equal(opencodeDoc.mcp.memoria.url, 'http://localhost:3000/v1/mcp', 'Must preserve local memoria URL in opencode.json');
+        assert.equal(opencodeDoc.mcp.memoria.headers, undefined, 'Must not attach cloud Authorization header to local memoria');
+
+        // cursor mcp.json check (command-based local memoria preservation)
+        const cursorDoc = JSON.parse(fs.readFileSync(cursorJsonPath, 'utf-8'));
+        assert.equal(cursorDoc.mcpServers.memoreal.url, 'https://memoreal.kolivri.com/v1/mcp');
+        assert.equal(cursorDoc.mcpServers.memoreal.headers?.Authorization, `Bearer ${testKey}`);
+        assert.equal(cursorDoc.mcpServers.memoria.command, '~/.memoria/bin/memoria', 'Must preserve local command in cursor mcp.json');
+        assert.deepEqual(cursorDoc.mcpServers.memoria.args, ['serve', '--port', '3000']);
+        assert.equal(cursorDoc.mcpServers.memoria.headers, undefined);
+
+        // continue json check
+        const continueDoc = JSON.parse(fs.readFileSync(continueJsonPath, 'utf-8'));
+        assert.equal(continueDoc.url, 'http://127.0.0.1:3000/v1/mcp', 'Must preserve local continue memoria URL');
+        assert.equal(continueDoc.headers, undefined);
+
+        // zed settings.json check
+        const zedDoc = JSON.parse(fs.readFileSync(zedJsonPath, 'utf-8'));
+        assert.equal(zedDoc.context_servers.memoreal.url, 'https://memoreal.kolivri.com/v1/mcp');
+        assert.equal(zedDoc.context_servers.memoreal.headers?.Authorization, `Bearer ${testKey}`);
+        assert.equal(zedDoc.context_servers.memoria.url, 'http://localhost:3000/v1/mcp', 'Must preserve local memoria URL in zed settings.json');
+        assert.equal(zedDoc.context_servers.memoria.headers, undefined, 'Must not attach cloud Authorization header to local memoria');
+      } finally {
+        fs.rmSync(tmpHome, { recursive: true, force: true });
+      }
+    }
+  });
+});
+
+describe('Repository Security & Supply-Chain Hardening', () => {
+  it('SECURITY.md exists, specifies supported version 1.1.x, 0600 mode guarantee, and private vulnerability URL with zero PII', () => {
+    const secPath = path.join(REPO_ROOT, 'SECURITY.md');
+    assert.ok(fs.existsSync(secPath), 'SECURITY.md must exist');
+    const content = fs.readFileSync(secPath, 'utf-8');
+    assert.match(content, /1\.1\.x/);
+    assert.match(content, /0600/);
+    assert.match(content, /https:\/\/github\.com\/kolivritech\/memoreal-mcp\/security\/advisories\/new/);
+    assert.ok(!content.includes('054-787-5670'), 'SECURITY.md must not include WhatsApp phone number');
+    assert.ok(!content.includes('@kolivri.com'), 'SECURITY.md must not include personal email');
+  });
+
+  it('.github/dependabot.yml exists and configures weekly updates for npm and github-actions', () => {
+    const depPath = path.join(REPO_ROOT, '.github', 'dependabot.yml');
+    assert.ok(fs.existsSync(depPath), '.github/dependabot.yml must exist');
+    const content = fs.readFileSync(depPath, 'utf-8');
+    assert.match(content, /version:\s*2/);
+    assert.match(content, /package-ecosystem:\s*["']?npm["']?/);
+    assert.match(content, /package-ecosystem:\s*["']?github-actions["']?/);
+    assert.match(content, /interval:\s*["']?weekly["']?/);
+  });
+
+  it('.github/workflows/ci.yml pins actions/checkout and actions/setup-node to 40-character commit SHAs', () => {
+    const ciPath = path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml');
+    assert.ok(fs.existsSync(ciPath), '.github/workflows/ci.yml must exist');
+    const content = fs.readFileSync(ciPath, 'utf-8');
+    assert.match(content, /uses:\s*actions\/checkout@11d5960a326750d5838078e36cf38b85af677262/);
+    assert.match(content, /uses:\s*actions\/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020/);
+    assert.match(content, /permissions:\s*\n\s*contents:\s*read/);
+  });
 });
