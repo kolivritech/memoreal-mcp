@@ -255,18 +255,23 @@ describe('Claude Code Plugin Manifest (.claude-plugin/plugin.json)', () => {
     }
   });
 
-  it('ensures prd/011..014 worktreePaths are relative and omit local user home paths', () => {
+  it('ensures prd/011..015 worktreePaths are relative and omit local user home paths', () => {
     const prdFiles = [
       'prd/011-local-loopback-and-connect-e2e.md',
       'prd/012-opencode-connect-auto-poll.md',
       'prd/013-remove-legacy-memoria-commands.md',
       'prd/014-npx-auto-connect-and-v111-release.md',
+      'prd/015-npx-auto-connect-critic-and-pty-remediation.md',
     ];
+    const forbiddenUserPathRegex = /\/Users\/(?!alice\b|developer\b|owner\b|\.\.\.)[A-Za-z0-9._-]+/;
     for (const relPath of prdFiles) {
       const fullPath = path.join(REPO_ROOT, relPath);
       assert.ok(fs.existsSync(fullPath), `${relPath} must exist`);
       const raw = fs.readFileSync(fullPath, 'utf-8');
-      assert.ok(!raw.includes('/Users/stasarshanski'), `${relPath} must not contain '/Users/stasarshanski'`);
+      assert.ok(
+        !forbiddenUserPathRegex.test(raw),
+        `${relPath} must not contain absolute local user home paths`
+      );
     }
   });
 });
