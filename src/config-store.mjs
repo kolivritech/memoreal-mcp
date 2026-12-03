@@ -281,11 +281,12 @@ export function readSavedMemorealConfig(options = {}) {
           parsed.MEMORIA_URL ||
           '';
         const apiUrl = normalizeApiUrl(rawUrl);
-        const localOnly =
-          parsed.MEMOREAL_LOCAL_ONLY === '1' ||
-          parsed.MEMORIA_LOCAL_ONLY === '1' ||
-          parsed.MEMOREAL_LOCAL_ONLY === 'true' ||
-          parsed.MEMORIA_LOCAL_ONLY === 'true';
+        const rawLo = String(
+          parsed.MEMOREAL_LOCAL_ONLY !== undefined && String(parsed.MEMOREAL_LOCAL_ONLY).trim() !== ''
+            ? parsed.MEMOREAL_LOCAL_ONLY
+            : (parsed.MEMORIA_LOCAL_ONLY ?? '')
+        ).trim().toLowerCase();
+        const localOnly = rawLo === '1' || rawLo === 'true';
         const entry = { apiKey, apiUrl, localOnly, configPath: candidate };
         if (apiKey || localOnly) {
           return entry;
@@ -308,21 +309,19 @@ export function isLocalOnlyMode(options = {}) {
   if (options.localOnly === true) return true;
   if (options.localOnly === false) return false;
 
-  if (
-    env.MEMOREAL_LOCAL_ONLY === '1' ||
-    env.MEMORIA_LOCAL_ONLY === '1' ||
-    env.MEMOREAL_LOCAL_ONLY === 'true' ||
-    env.MEMORIA_LOCAL_ONLY === 'true'
-  ) {
+  const rawEnv =
+    env.MEMOREAL_LOCAL_ONLY !== undefined && String(env.MEMOREAL_LOCAL_ONLY).trim() !== ''
+      ? env.MEMOREAL_LOCAL_ONLY
+      : (env.MEMORIA_LOCAL_ONLY !== undefined && String(env.MEMORIA_LOCAL_ONLY).trim() !== ''
+          ? env.MEMORIA_LOCAL_ONLY
+          : '');
+  const rawEnvLo = String(rawEnv).trim().toLowerCase();
+
+  if (rawEnvLo === '1' || rawEnvLo === 'true') {
     return true;
   }
 
-  if (
-    env.MEMOREAL_LOCAL_ONLY === '0' ||
-    env.MEMORIA_LOCAL_ONLY === '0' ||
-    env.MEMOREAL_LOCAL_ONLY === 'false' ||
-    env.MEMORIA_LOCAL_ONLY === 'false'
-  ) {
+  if (rawEnvLo === '0' || rawEnvLo === 'false') {
     return false;
   }
 
@@ -545,18 +544,6 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     const config = parsed || { mcpServers: {} };
     config.mcpServers = config.mcpServers || {};
 
-    const existingMemoria = config.mcpServers.memoria;
-    if (existingMemoria) {
-      const isLocalMemoria =
-        isLocalLoopbackUrl(existingMemoria.url) ||
-        (typeof existingMemoria.command === 'string' && existingMemoria.command.includes('.memoria/bin/memoria')) ||
-        (Array.isArray(existingMemoria.args) &&
-          existingMemoria.args.some((a) => typeof a === 'string' && a.includes('.memoria/bin/memoria')));
-      if (isLocalMemoria) {
-        config.mcpServers.memoria = existingMemoria;
-      }
-    }
-
     const existing = config.mcpServers.memoreal;
     if (existing && (existing.command || existing.type === 'stdio' || (!existing.type && existing.command))) {
       config.mcpServers.memoreal.env = config.mcpServers.memoreal.env || {};
@@ -618,28 +605,6 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
     const config = parsed || {};
     config.servers = config.servers || {};
     config.mcpServers = config.mcpServers || {};
-
-    const existingMemoriaServers = config.servers.memoria;
-    if (existingMemoriaServers) {
-      const isLocalMemoria =
-        isLocalLoopbackUrl(existingMemoriaServers.url) ||
-        (typeof existingMemoriaServers.command === 'string' && existingMemoriaServers.command.includes('.memoria/bin/memoria'));
-      if (isLocalMemoria) {
-        config.servers.memoria = existingMemoriaServers;
-      }
-    }
-
-    const existingMemoriaMcp = config.mcpServers.memoria;
-    if (existingMemoriaMcp) {
-      const isLocalMemoria =
-        isLocalLoopbackUrl(existingMemoriaMcp.url) ||
-        (typeof existingMemoriaMcp.command === 'string' && existingMemoriaMcp.command.includes('.memoria/bin/memoria')) ||
-        (Array.isArray(existingMemoriaMcp.args) &&
-          existingMemoriaMcp.args.some((a) => typeof a === 'string' && a.includes('.memoria/bin/memoria')));
-      if (isLocalMemoria) {
-        config.mcpServers.memoria = existingMemoriaMcp;
-      }
-    }
 
     const serverEntry = {
       type: 'http',
@@ -908,18 +873,6 @@ export function configureDetectedIdes({ apiKey, apiUrl, homeDir, env, preferredT
           mcp: {},
         };
         config.mcp = config.mcp || {};
-
-        const existingMemoria = config.mcp.memoria;
-        if (existingMemoria) {
-          const isLocalMemoria =
-            isLocalLoopbackUrl(existingMemoria.url) ||
-            (typeof existingMemoria.command === 'string' && existingMemoria.command.includes('.memoria/bin/memoria')) ||
-            (Array.isArray(existingMemoria.command) &&
-              existingMemoria.command.some((c) => typeof c === 'string' && c.includes('.memoria/bin/memoria')));
-          if (isLocalMemoria) {
-            config.mcp.memoria = existingMemoria;
-          }
-        }
 
         if (config.mcp.memoreal && config.mcp.memoreal.type === 'local') {
           config.mcp.memoreal.environment = config.mcp.memoreal.environment || {};

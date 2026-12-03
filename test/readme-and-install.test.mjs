@@ -923,6 +923,158 @@ sys.stdout.write(json.dumps({
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }
   });
+
+  it('install.sh --local strips trailing /v1/mcp and /mcp from MEMOREAL_API_URL and supports case-insensitive MEMOREAL_LOCAL_ONLY', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-install-strip-'));
+    try {
+      const result = spawnSync('bash', [installShPath, '--local'], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          MEMOREAL_API_URL: 'http://127.0.0.1:3000/v1/mcp',
+          MEMOREAL_LOCAL_ONLY: 'True',
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(result.status, 0, `install.sh failed:\n${result.stderr}`);
+
+      const cfgPath = path.join(tmpHome, '.memoreal', 'config.env');
+      assert.ok(fs.existsSync(cfgPath));
+      const cfgText = fs.readFileSync(cfgPath, 'utf-8');
+      assert.match(cfgText, /MEMOREAL_LOCAL_ONLY="1"/);
+      assert.match(cfgText, /MEMOREAL_URL="http:\/\/127\.0\.0\.1:3000\/v1\/mcp"/);
+      assert.match(cfgText, /MEMOREAL_API_URL="http:\/\/127\.0\.0\.1:3000"/);
+      assert.ok(!cfgText.includes('/v1/mcp/v1/mcp'), 'Must never produce double /v1/mcp');
+
+      const opencodeJsonPath = path.join(tmpHome, '.config', 'opencode', 'opencode.json');
+      assert.ok(fs.existsSync(opencodeJsonPath));
+      const opencodeJson = JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf-8'));
+      assert.equal(opencodeJson.mcp.memoreal.url, 'http://127.0.0.1:3000/v1/mcp');
+
+      const cursorJsonPath = path.join(tmpHome, '.cursor', 'mcp.json');
+      assert.ok(fs.existsSync(cursorJsonPath));
+      const cursorJson = JSON.parse(fs.readFileSync(cursorJsonPath, 'utf-8'));
+      assert.equal(cursorJson.mcpServers.memoreal.url, 'http://127.0.0.1:3000/v1/mcp');
+
+      // Case-insensitive MEMOREAL_LOCAL_ONLY="False" in env overrides saved config
+      const falseResult = spawnSync('bash', [installShPath], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          MEMOREAL_LOCAL_ONLY: 'False',
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(falseResult.status, 0, `install.sh with False failed:\n${falseResult.stderr}`);
+      const falseCfgText = fs.readFileSync(cfgPath, 'utf-8');
+      assert.ok(!falseCfgText.includes('MEMOREAL_LOCAL_ONLY="1"'));
+      assert.match(falseCfgText, /MEMOREAL_URL="https:\/\/memoreal\.kolivri\.com\/v1\/mcp"/);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('install.sh Cloud mode preserves existing local memoria entries across opencode, cursor, continue, and zed (both jq and node fallbacks)', () => {
+    for (const noJq of ['0', '1']) {
+      const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), `memoreal-install-preserve-nojq${noJq}-`));
+      try {
+        const opencodeJsonPath = path.join(tmpHome, '.config', 'opencode', 'opencode.json');
+        fs.mkdirSync(path.dirname(opencodeJsonPath), { recursive: true });
+        fs.writeFileSync(opencodeJsonPath, JSON.stringify({
+          $schema: 'https://opencode.ai/config.json',
+          mcp: {
+            memoria: {
+              type: 'remote',
+              url: 'http://localhost:3000/v1/mcp',
+              enabled: true,
+            },
+          },
+        }, null, 2));
+
+        const cursorJsonPath = path.join(tmpHome, '.cursor', 'mcp.json');
+        fs.mkdirSync(path.dirname(cursorJsonPath), { recursive: true });
+        fs.writeFileSync(cursorJsonPath, JSON.stringify({
+          mcpServers: {
+            memoria: {
+              command: '~/.memoria/bin/memoria',
+              args: ['serve', '--port', '3000'],
+            },
+          },
+        }, null, 2));
+
+        const continueJsonPath = path.join(tmpHome, '.continue', 'mcpServers', 'memoria.json');
+        fs.mkdirSync(path.dirname(continueJsonPath), { recursive: true });
+        fs.writeFileSync(continueJsonPath, JSON.stringify({
+          name: 'memoria',
+          type: 'http',
+          url: 'http://127.0.0.1:3000/v1/mcp',
+          mcpServers: {
+            memoria: {
+              type: 'http',
+              url: 'http://127.0.0.1:3000/v1/mcp',
+            },
+          },
+        }, null, 2));
+
+        const zedJsonPath = path.join(tmpHome, '.config', 'zed', 'settings.json');
+        fs.mkdirSync(path.dirname(zedJsonPath), { recursive: true });
+        fs.writeFileSync(zedJsonPath, JSON.stringify({
+          context_servers: {
+            memoria: {
+              url: 'http://localhost:3000/v1/mcp',
+            },
+          },
+        }, null, 2));
+
+        const testKey = 'mem_dev_cloud_123';
+        const result = spawnSync('bash', [installShPath], {
+          env: {
+            ...process.env,
+            HOME: tmpHome,
+            MEMOREAL_API_KEY: testKey,
+            MEMOREAL_NO_JQ: noJq,
+            MEMOREAL_NONINTERACTIVE: '1',
+            MEMOREAL_SKIP_CLAUDE_CLI: '1',
+          },
+          encoding: 'utf-8',
+        });
+        assert.equal(result.status, 0, `install.sh failed (noJq=${noJq}):\n${result.stderr}`);
+
+        // opencode.json check
+        const opencodeDoc = JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf-8'));
+        assert.equal(opencodeDoc.mcp.memoreal.url, 'https://memoreal.kolivri.com/v1/mcp');
+        assert.equal(opencodeDoc.mcp.memoreal.headers?.Authorization, `Bearer ${testKey}`);
+        assert.equal(opencodeDoc.mcp.memoria.url, 'http://localhost:3000/v1/mcp', 'Must preserve local memoria URL in opencode.json');
+        assert.equal(opencodeDoc.mcp.memoria.headers, undefined, 'Must not attach cloud Authorization header to local memoria');
+
+        // cursor mcp.json check (command-based local memoria preservation)
+        const cursorDoc = JSON.parse(fs.readFileSync(cursorJsonPath, 'utf-8'));
+        assert.equal(cursorDoc.mcpServers.memoreal.url, 'https://memoreal.kolivri.com/v1/mcp');
+        assert.equal(cursorDoc.mcpServers.memoreal.headers?.Authorization, `Bearer ${testKey}`);
+        assert.equal(cursorDoc.mcpServers.memoria.command, '~/.memoria/bin/memoria', 'Must preserve local command in cursor mcp.json');
+        assert.deepEqual(cursorDoc.mcpServers.memoria.args, ['serve', '--port', '3000']);
+        assert.equal(cursorDoc.mcpServers.memoria.headers, undefined);
+
+        // continue json check
+        const continueDoc = JSON.parse(fs.readFileSync(continueJsonPath, 'utf-8'));
+        assert.equal(continueDoc.url, 'http://127.0.0.1:3000/v1/mcp', 'Must preserve local continue memoria URL');
+        assert.equal(continueDoc.headers, undefined);
+
+        // zed settings.json check
+        const zedDoc = JSON.parse(fs.readFileSync(zedJsonPath, 'utf-8'));
+        assert.equal(zedDoc.context_servers.memoreal.url, 'https://memoreal.kolivri.com/v1/mcp');
+        assert.equal(zedDoc.context_servers.memoreal.headers?.Authorization, `Bearer ${testKey}`);
+        assert.equal(zedDoc.context_servers.memoria.url, 'http://localhost:3000/v1/mcp', 'Must preserve local memoria URL in zed settings.json');
+        assert.equal(zedDoc.context_servers.memoria.headers, undefined, 'Must not attach cloud Authorization header to local memoria');
+      } finally {
+        fs.rmSync(tmpHome, { recursive: true, force: true });
+      }
+    }
+  });
 });
 
 describe('Repository Security & Supply-Chain Hardening', () => {

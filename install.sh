@@ -74,16 +74,22 @@ done
 ENV_MEMOREAL_URL="${MEMOREAL_URL:-${MEMORIA_URL:-}}"
 ENV_MEMOREAL_API_URL="${MEMOREAL_API_URL:-${MEMORIA_API_URL:-}}"
 
+ENV_MEMOREAL_LO="$(printf '%s' "${MEMOREAL_LOCAL_ONLY:-}" | tr '[:upper:]' '[:lower:]')"
+ENV_MEMORIA_LO="$(printf '%s' "${MEMORIA_LOCAL_ONLY:-}" | tr '[:upper:]' '[:lower:]')"
+NORM_EXISTING_LO="$(printf '%s' "${EXISTING_LOCAL_ONLY:-}" | tr '[:upper:]' '[:lower:]')"
+
 LOCAL_ONLY_MODE="0"
-if [ "$CLOUD_FLAG" = "1" ] || [ "${MEMOREAL_LOCAL_ONLY:-}" = "0" ] || [ "${MEMORIA_LOCAL_ONLY:-}" = "0" ]; then
+if [ "$CLOUD_FLAG" = "1" ] || [ "$ENV_MEMOREAL_LO" = "0" ] || [ "$ENV_MEMOREAL_LO" = "false" ] || [ "$ENV_MEMORIA_LO" = "0" ] || [ "$ENV_MEMORIA_LO" = "false" ]; then
   LOCAL_ONLY_MODE="0"
-elif [ "$LOCAL_FLAG" = "1" ] || [ "${MEMOREAL_LOCAL_ONLY:-}" = "1" ] || [ "${MEMORIA_LOCAL_ONLY:-}" = "1" ] || [ "${MEMOREAL_LOCAL_ONLY:-}" = "true" ] || [ "${MEMORIA_LOCAL_ONLY:-}" = "true" ] || [ "$EXISTING_LOCAL_ONLY" = "1" ] || [ "$EXISTING_LOCAL_ONLY" = "true" ]; then
+elif [ "$LOCAL_FLAG" = "1" ] || [ "$ENV_MEMOREAL_LO" = "1" ] || [ "$ENV_MEMOREAL_LO" = "true" ] || [ "$ENV_MEMORIA_LO" = "1" ] || [ "$ENV_MEMORIA_LO" = "true" ] || [ "$NORM_EXISTING_LO" = "1" ] || [ "$NORM_EXISTING_LO" = "true" ]; then
   LOCAL_ONLY_MODE="1"
 fi
 
 # Memoreal Cloud MCP and HTTP API endpoints:
 MEMOREAL_URL="${MEMOREAL_URL:-${MEMORIA_URL:-https://memoreal.kolivri.com/v1/mcp}}"
-DEFAULT_API_URL="${MEMOREAL_URL%/v1/mcp}"
+DEFAULT_API_URL="${MEMOREAL_URL%/}"
+DEFAULT_API_URL="${DEFAULT_API_URL%/v1/mcp}"
+DEFAULT_API_URL="${DEFAULT_API_URL%/mcp}"
 DEFAULT_API_URL="${DEFAULT_API_URL%/}"
 MEMOREAL_API_URL="${MEMOREAL_API_URL:-${MEMORIA_API_URL:-${EXISTING_API_URL:-$DEFAULT_API_URL}}}"
 MEMOREAL_API_KEY="${MEMOREAL_API_KEY:-${MEMORIA_API_KEY:-${MEMOREAL_KEY:-${MEMORIA_KEY:-$EXISTING_API_KEY}}}}"
@@ -95,26 +101,31 @@ is_local_url() {
   esac
 }
 
+strip_api_url_suffix() {
+  local u="$1"
+  u="${u%/}"
+  u="${u%/v1/mcp}"
+  u="${u%/mcp}"
+  u="${u%/}"
+  printf '%s' "$u"
+}
+
 if [ "$LOCAL_ONLY_MODE" = "1" ]; then
   if [ -n "$ENV_MEMOREAL_API_URL" ]; then
-    MEMOREAL_API_URL="${ENV_MEMOREAL_API_URL%/}"
+    MEMOREAL_API_URL="$(strip_api_url_suffix "$ENV_MEMOREAL_API_URL")"
     MEMOREAL_URL="${ENV_MEMOREAL_URL:-$MEMOREAL_API_URL/v1/mcp}"
   elif [ -n "$ENV_MEMOREAL_URL" ]; then
     MEMOREAL_URL="$ENV_MEMOREAL_URL"
-    MEMOREAL_API_URL="${MEMOREAL_URL%/v1/mcp}"
-    MEMOREAL_API_URL="${MEMOREAL_API_URL%/}"
+    MEMOREAL_API_URL="$(strip_api_url_suffix "$MEMOREAL_URL")"
   elif [ -n "$EXISTING_URL" ] && is_local_url "$EXISTING_URL"; then
     MEMOREAL_URL="$EXISTING_URL"
     if [ -n "$EXISTING_API_URL" ] && is_local_url "$EXISTING_API_URL"; then
-      MEMOREAL_API_URL="${EXISTING_API_URL%/v1/mcp}"
-      MEMOREAL_API_URL="${MEMOREAL_API_URL%/}"
+      MEMOREAL_API_URL="$(strip_api_url_suffix "$EXISTING_API_URL")"
     else
-      MEMOREAL_API_URL="${MEMOREAL_URL%/v1/mcp}"
-      MEMOREAL_API_URL="${MEMOREAL_API_URL%/}"
+      MEMOREAL_API_URL="$(strip_api_url_suffix "$MEMOREAL_URL")"
     fi
   elif [ -n "$EXISTING_API_URL" ] && is_local_url "$EXISTING_API_URL"; then
-    MEMOREAL_API_URL="${EXISTING_API_URL%/v1/mcp}"
-    MEMOREAL_API_URL="${MEMOREAL_API_URL%/}"
+    MEMOREAL_API_URL="$(strip_api_url_suffix "$EXISTING_API_URL")"
     MEMOREAL_URL="$MEMOREAL_API_URL/v1/mcp"
   else
     MEMOREAL_URL="http://127.0.0.1:3000/v1/mcp"
@@ -561,16 +572,24 @@ upsert_opencode_json() {
     tmp="$(mktemp 2>/dev/null || echo "$OPENCODE_JSON.tmp")"
     if [ -f "$OPENCODE_JSON" ]; then
       cp "$OPENCODE_JSON" "$OPENCODE_JSON.bak"
-      jq --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '
+      jq --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" --arg localOnly "$LOCAL_ONLY_MODE" '
         .mcp //= {} |
         .mcp.memoreal = (
           ((.mcp.memoreal // {}) + { "type": "remote", "url": $url, "enabled": true })
           | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
         ) |
-        .mcp.memoria = (
-          ((.mcp.memoria // {}) + { "type": "remote", "url": $url, "enabled": true })
-          | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
-        )
+        if ($localOnly != "1" and (.mcp.memoria // null) != null and (
+          (((.mcp.memoria.url // "") | tostring) | test("^http://(localhost|127\\.0\\.0\\.1)")) or
+          (((.mcp.memoria.command // "") | tostring) | contains(".memoria/bin/memoria")) or
+          ([(.mcp.memoria.args // [])[] | tostring | contains(".memoria/bin/memoria")] | any)
+        )) then
+          .
+        else
+          .mcp.memoria = (
+            ((.mcp.memoria // {}) + { "type": "remote", "url": $url, "enabled": true })
+            | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
+          )
+        end
       ' "$OPENCODE_JSON.bak" > "$tmp" && mv "$tmp" "$OPENCODE_JSON"
     else
       jq -n --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '{
@@ -587,6 +606,7 @@ upsert_opencode_json() {
       const file = process.argv[1];
       const url = process.argv[2];
       const key = process.argv[3];
+      const localOnly = process.argv[4] === "1";
       let doc = { "$schema": "https://opencode.ai/config.json", mcp: {} };
       if (fs.existsSync(file)) {
         try { doc = JSON.parse(fs.readFileSync(file, "utf8")); } catch(e) {}
@@ -594,16 +614,30 @@ upsert_opencode_json() {
       doc.mcp = doc.mcp || {};
       const base = { type: "remote", url, enabled: true };
       doc.mcp.memoreal = Object.assign({}, doc.mcp.memoreal || {}, base);
-      doc.mcp.memoria = Object.assign({}, doc.mcp.memoria || {}, base);
       if (key) {
         doc.mcp.memoreal.headers = { Authorization: "Bearer " + key };
-        doc.mcp.memoria.headers = { Authorization: "Bearer " + key };
       } else {
         delete doc.mcp.memoreal.headers;
-        delete doc.mcp.memoria.headers;
+      }
+      function isLocalMemoria(e) {
+        if (!e || typeof e !== "object") return false;
+        const u = typeof e.url === "string" ? e.url : "";
+        if (/^http:\/\/(localhost|127\.0\.0\.1)/.test(u)) return true;
+        const c = typeof e.command === "string" ? e.command : "";
+        if (c.includes(".memoria/bin/memoria")) return true;
+        if (Array.isArray(e.args) && e.args.some(a => String(a).includes(".memoria/bin/memoria"))) return true;
+        return false;
+      }
+      if (localOnly || !isLocalMemoria(doc.mcp.memoria)) {
+        doc.mcp.memoria = Object.assign({}, doc.mcp.memoria || {}, base);
+        if (key) {
+          doc.mcp.memoria.headers = { Authorization: "Bearer " + key };
+        } else {
+          delete doc.mcp.memoria.headers;
+        }
       }
       fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
-    ' "$OPENCODE_JSON" "$MEMOREAL_URL" "$MEMOREAL_API_KEY"
+    ' "$OPENCODE_JSON" "$MEMOREAL_URL" "$MEMOREAL_API_KEY" "$LOCAL_ONLY_MODE"
   fi
   chmod 600 "$OPENCODE_JSON" 2>/dev/null || true
   echo "  Updated MCP servers in $OPENCODE_JSON"
@@ -618,16 +652,24 @@ upsert_mcp_servers_json() {
     tmp="$(mktemp 2>/dev/null || echo "$TARGET_JSON.tmp")"
     if [ -f "$TARGET_JSON" ]; then
       cp "$TARGET_JSON" "$TARGET_JSON.bak"
-      jq --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '
+      jq --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" --arg localOnly "$LOCAL_ONLY_MODE" '
         .mcpServers //= {} |
         .mcpServers.memoreal = (
           ((.mcpServers.memoreal // {}) + { "type": "http", "url": $url })
           | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
         ) |
-        .mcpServers.memoria = (
-          ((.mcpServers.memoria // {}) + { "type": "http", "url": $url })
-          | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
-        )
+        if ($localOnly != "1" and (.mcpServers.memoria // null) != null and (
+          (((.mcpServers.memoria.url // "") | tostring) | test("^http://(localhost|127\\.0\\.0\\.1)")) or
+          (((.mcpServers.memoria.command // "") | tostring) | contains(".memoria/bin/memoria")) or
+          ([(.mcpServers.memoria.args // [])[] | tostring | contains(".memoria/bin/memoria")] | any)
+        )) then
+          .
+        else
+          .mcpServers.memoria = (
+            ((.mcpServers.memoria // {}) + { "type": "http", "url": $url })
+            | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
+          )
+        end
       ' "$TARGET_JSON.bak" > "$tmp" && mv "$tmp" "$TARGET_JSON"
       echo "  Updated $LABEL MCP config in $TARGET_JSON"
     else
@@ -645,6 +687,7 @@ upsert_mcp_servers_json() {
       const file = process.argv[1];
       const url = process.argv[2];
       const key = process.argv[3];
+      const localOnly = process.argv[4] === "1";
       let doc = { mcpServers: {} };
       if (fs.existsSync(file)) {
         try { doc = JSON.parse(fs.readFileSync(file, "utf8")); } catch(e) {}
@@ -652,16 +695,30 @@ upsert_mcp_servers_json() {
       doc.mcpServers = doc.mcpServers || {};
       const base = { type: "http", url };
       doc.mcpServers.memoreal = Object.assign({}, doc.mcpServers.memoreal || {}, base);
-      doc.mcpServers.memoria = Object.assign({}, doc.mcpServers.memoria || {}, base);
       if (key) {
         doc.mcpServers.memoreal.headers = { Authorization: "Bearer " + key };
-        doc.mcpServers.memoria.headers = { Authorization: "Bearer " + key };
       } else {
         delete doc.mcpServers.memoreal.headers;
-        delete doc.mcpServers.memoria.headers;
+      }
+      function isLocalMemoria(e) {
+        if (!e || typeof e !== "object") return false;
+        const u = typeof e.url === "string" ? e.url : "";
+        if (/^http:\/\/(localhost|127\.0\.0\.1)/.test(u)) return true;
+        const c = typeof e.command === "string" ? e.command : "";
+        if (c.includes(".memoria/bin/memoria")) return true;
+        if (Array.isArray(e.args) && e.args.some(a => String(a).includes(".memoria/bin/memoria"))) return true;
+        return false;
+      }
+      if (localOnly || !isLocalMemoria(doc.mcpServers.memoria)) {
+        doc.mcpServers.memoria = Object.assign({}, doc.mcpServers.memoria || {}, base);
+        if (key) {
+          doc.mcpServers.memoria.headers = { Authorization: "Bearer " + key };
+        } else {
+          delete doc.mcpServers.memoria.headers;
+        }
       }
       fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
-    ' "$TARGET_JSON" "$MEMOREAL_URL" "$MEMOREAL_API_KEY"
+    ' "$TARGET_JSON" "$MEMOREAL_URL" "$MEMOREAL_API_KEY" "$LOCAL_ONLY_MODE"
     echo "  Configured $LABEL MCP in $TARGET_JSON"
   fi
   chmod 600 "$TARGET_JSON" 2>/dev/null || true
@@ -670,6 +727,12 @@ upsert_mcp_servers_json() {
 upsert_continue_json() {
   local TARGET_JSON="$1"
   local SERVER_NAME="$2"
+  if [ "$LOCAL_ONLY_MODE" != "1" ] && [ "$SERVER_NAME" = "memoria" ] && [ -f "$TARGET_JSON" ]; then
+    if grep -Eq 'http://(localhost|127\.0\.0\.1)' "$TARGET_JSON" 2>/dev/null; then
+      echo "  Preserved local $SERVER_NAME MCP in $TARGET_JSON"
+      return 0
+    fi
+  fi
   mkdir -p "$(dirname "$TARGET_JSON")"
   if has_jq; then
     local tmp
@@ -713,16 +776,24 @@ upsert_zed_json() {
     tmp="$(mktemp 2>/dev/null || echo "$TARGET_JSON.tmp")"
     if [ -f "$TARGET_JSON" ]; then
       cp "$TARGET_JSON" "$TARGET_JSON.bak"
-      jq --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" '
+      jq --arg url "$MEMOREAL_URL" --arg key "$MEMOREAL_API_KEY" --arg localOnly "$LOCAL_ONLY_MODE" '
         .context_servers //= {} |
         .context_servers.memoreal = (
           ((.context_servers.memoreal // {}) + { "url": $url })
           | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
         ) |
-        .context_servers.memoria = (
-          ((.context_servers.memoria // {}) + { "url": $url })
-          | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
-        )
+        if ($localOnly != "1" and (.context_servers.memoria // null) != null and (
+          (((.context_servers.memoria.url // "") | tostring) | test("^http://(localhost|127\\.0\\.0\\.1)")) or
+          (((.context_servers.memoria.command // "") | tostring) | contains(".memoria/bin/memoria")) or
+          ([(.context_servers.memoria.args // [])[] | tostring | contains(".memoria/bin/memoria")] | any)
+        )) then
+          .
+        else
+          .context_servers.memoria = (
+            ((.context_servers.memoria // {}) + { "url": $url })
+            | if ($key | length) > 0 then .headers = { "Authorization": ("Bearer " + $key) } else del(.headers) end
+          )
+        end
       ' "$TARGET_JSON.bak" > "$tmp" 2>/dev/null && mv "$tmp" "$TARGET_JSON" || cp "$TARGET_JSON.bak" "$TARGET_JSON"
       echo "  Updated Zed MCP config in $TARGET_JSON"
     else
@@ -740,6 +811,7 @@ upsert_zed_json() {
       const file = process.argv[1];
       const url = process.argv[2];
       const key = process.argv[3];
+      const localOnly = process.argv[4] === "1";
       let doc = { context_servers: {} };
       if (fs.existsSync(file)) {
         try { doc = JSON.parse(fs.readFileSync(file, "utf8")); } catch(e) {}
@@ -747,16 +819,30 @@ upsert_zed_json() {
       doc.context_servers = doc.context_servers || {};
       const base = { url };
       doc.context_servers.memoreal = Object.assign({}, doc.context_servers.memoreal || {}, base);
-      doc.context_servers.memoria = Object.assign({}, doc.context_servers.memoria || {}, base);
       if (key) {
         doc.context_servers.memoreal.headers = { Authorization: "Bearer " + key };
-        doc.context_servers.memoria.headers = { Authorization: "Bearer " + key };
       } else {
         delete doc.context_servers.memoreal.headers;
-        delete doc.context_servers.memoria.headers;
+      }
+      function isLocalMemoria(e) {
+        if (!e || typeof e !== "object") return false;
+        const u = typeof e.url === "string" ? e.url : "";
+        if (/^http:\/\/(localhost|127\.0\.0\.1)/.test(u)) return true;
+        const c = typeof e.command === "string" ? e.command : "";
+        if (c.includes(".memoria/bin/memoria")) return true;
+        if (Array.isArray(e.args) && e.args.some(a => String(a).includes(".memoria/bin/memoria"))) return true;
+        return false;
+      }
+      if (localOnly || !isLocalMemoria(doc.context_servers.memoria)) {
+        doc.context_servers.memoria = Object.assign({}, doc.context_servers.memoria || {}, base);
+        if (key) {
+          doc.context_servers.memoria.headers = { Authorization: "Bearer " + key };
+        } else {
+          delete doc.context_servers.memoria.headers;
+        }
       }
       fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
-    ' "$TARGET_JSON" "$MEMOREAL_URL" "$MEMOREAL_API_KEY"
+    ' "$TARGET_JSON" "$MEMOREAL_URL" "$MEMOREAL_API_KEY" "$LOCAL_ONLY_MODE"
     echo "  Configured Zed MCP in $TARGET_JSON"
   fi
   chmod 600 "$TARGET_JSON" 2>/dev/null || true

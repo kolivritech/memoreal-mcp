@@ -875,7 +875,9 @@ describe('End-to-End Connect Wizard, Hot-Reload, CLI & Quiet-Hooks Suite', () =>
 
       // 7. Verify in-process MemorealHooksPlugin & setup with PRD_FLASH_LEAF_WORKER cleared and restored
       const savedLeafWorker = process.env.PRD_FLASH_LEAF_WORKER;
+      const savedMemorealHome = process.env.MEMOREAL_HOME;
       delete process.env.PRD_FLASH_LEAF_WORKER;
+      process.env.MEMOREAL_HOME = tempHooksHome;
       try {
         const plugin = await MemorealHooksPlugin({ directory: process.cwd() });
         const pluginOutput = { system: [] };
@@ -913,6 +915,11 @@ describe('End-to-End Connect Wizard, Hot-Reload, CLI & Quiet-Hooks Suite', () =>
           process.env.PRD_FLASH_LEAF_WORKER = savedLeafWorker;
         } else {
           delete process.env.PRD_FLASH_LEAF_WORKER;
+        }
+        if (savedMemorealHome !== undefined) {
+          process.env.MEMOREAL_HOME = savedMemorealHome;
+        } else {
+          delete process.env.MEMOREAL_HOME;
         }
       }
     } finally {

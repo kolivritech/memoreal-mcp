@@ -181,17 +181,19 @@ export function resolveCloudConfig(
   }
 
   const isForceUnreg = process.env.MEMOREAL_FORCE_UNREGISTERED === "1" || process.env.MEMORIA_FORCE_UNREGISTERED === "1"
-  const localOnly = !isForceUnreg && (
-    process.env.MEMOREAL_LOCAL_ONLY === "1" || process.env.MEMORIA_LOCAL_ONLY === "1" ||
-    process.env.MEMOREAL_LOCAL_ONLY === "true" || process.env.MEMORIA_LOCAL_ONLY === "true" ||
-    (!isExplicitEmptyAmbientKey && (
-      fileVars.MEMOREAL_LOCAL_ONLY === "1" || fileVars.MEMORIA_LOCAL_ONLY === "1" ||
-      fileVars.MEMOREAL_LOCAL_ONLY === "true" || fileVars.MEMORIA_LOCAL_ONLY === "true"
-    ))
-  )
+  let localOnly = false
+  if (!isForceUnreg) {
+    const rawEnvLo = process.env.MEMOREAL_LOCAL_ONLY ?? process.env.MEMORIA_LOCAL_ONLY
+    if (rawEnvLo !== undefined && String(rawEnvLo).trim() !== "") {
+      localOnly = /^(1|true)$/i.test(String(rawEnvLo).trim())
+    } else if (!isExplicitEmptyAmbientKey) {
+      const rawFileLo = fileVars.MEMOREAL_LOCAL_ONLY ?? fileVars.MEMORIA_LOCAL_ONLY
+      localOnly = /^(1|true)$/i.test(String(rawFileLo || "").trim())
+    }
+  }
 
   const rawUrl = process.env.MEMOREAL_API_URL || process.env.MEMORIA_API_URL || (!isExplicitEmptyAmbientKey ? (fileVars.MEMOREAL_API_URL || fileVars.MEMORIA_API_URL) : "") || process.env.MEMOREAL_URL || process.env.MEMORIA_URL || (!isExplicitEmptyAmbientKey ? (fileVars.MEMOREAL_URL || fileVars.MEMORIA_URL) : "") || (localOnly ? "http://127.0.0.1:3000" : "https://memoria.kolivri.com")
-  const candidateUrl = rawUrl.replace(/\/v1\/mcp\/?$/, "").replace(/\/+$/, "")
+  const candidateUrl = rawUrl.replace(/\/(?:v1\/)?mcp(?:\/+)?$/i, "").replace(/\/+$/, "")
   const isSafeUrl = /^https:\/\/[A-Za-z0-9._:-]+(\/[A-Za-z0-9._/-]*)?$/.test(candidateUrl) || /^http:\/\/(localhost|127\.0\.0\.1)(:[0-9]+)?(\/[A-Za-z0-9._/-]*)?$/.test(candidateUrl)
   const apiUrl = isSafeUrl ? candidateUrl : (localOnly ? "http://127.0.0.1:3000" : "https://memoria.kolivri.com")
 
@@ -354,8 +356,9 @@ export const MemorealHooksPlugin = async ({ directory, client } = {}) => {
       const sessionID = input?.sessionID || "default"
       if (await checkChild(input?.sessionID)) return
       const ns = deriveNamespace(directory)
-      const currentKey = resolveCloudConfig().apiKey || ""
-      const cacheKey = `${sessionID}:${currentKey}`
+      const cfg = resolveCloudConfig()
+      const currentKey = cfg.apiKey || ""
+      const cacheKey = `${sessionID}:${currentKey}:${cfg.localOnly ? 1 : 0}`
 
       if (!sessionStartContextCache.has(cacheKey)) {
         sessionStartContextCache.set(cacheKey, await fetchSessionStartContext(directory))
@@ -425,8 +428,9 @@ export const setup = async (ctx) => {
     const sessionID = event?.sessionID || "default"
     if (await checkChild(event?.sessionID)) return
     const ns = deriveNamespace(directory)
-    const currentKey = resolveCloudConfig().apiKey || ""
-    const cacheKey = `${sessionID}:${currentKey}`
+    const cfg = resolveCloudConfig()
+    const currentKey = cfg.apiKey || ""
+    const cacheKey = `${sessionID}:${currentKey}:${cfg.localOnly ? 1 : 0}`
 
     if (!sessionStartContextCache.has(cacheKey)) {
       sessionStartContextCache.set(cacheKey, await fetchSessionStartContext(directory))

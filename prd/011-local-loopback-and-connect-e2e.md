@@ -75,17 +75,17 @@ Today: 2026-12-02
       "wave": 1,
       "layer": "providers_parallel",
       "dependsOn": ["WS-0"],
-      "title": "Keyless local-only execution across server.mjs, wizard.mjs, memoreal-hooks.js & memoreal-hook.mjs",
-      "description": "Enable zero-key local-engine execution and suppress Cloud sign-in prompts when MEMOREAL_LOCAL_ONLY=1 across MCP server and OpenCode/Claude hooks.",
+      "title": "Keyless local-only execution across hooks/hooks.json, wizard.mjs, memoreal-hooks.js & memoreal-hook.mjs",
+      "description": "Enable zero-key local-engine execution, MEMOREAL_LOCAL_ONLY=0 override, and /mcp normalization across Claude/OpenCode hooks and CLI setup --local.",
       "atomicChanges": [
-        "src/server.mjs: bypass `requireApiKey` throw and omit `Authorization` header in `forwardCloudRpc` (`L90-L125`) when `isLocalOnlyMode` is active.",
-        "src/wizard.mjs: return `{ status: 'already_connected', local_only: true }` in `handleConnectAccount` (`L265-L280`) when `isLocalOnly` is true.",
-        "opencode/memoreal-hooks.js: support `localOnly` in `resolveCloudConfig`, `isSecondaryHookSilenced`, and `fetchSessionStartContext` (`L53-L263`) while keeping file `< 500` lines.",
-        "bin/memoreal-hook.mjs: support `localOnly` in `resolveCloudConfig` and `runHook` (`L46-L235`) without emitting `WIZARD_PROMPT`.",
-        "test/hooks-onboarding.test.mjs: add unit tests verifying `MEMOREAL_LOCAL_ONLY=1` hook & line-count invariants."
+        "hooks/hooks.json: honor `MEMOREAL_LOCAL_ONLY` (`1|true` vs `0|false` env override) across `SessionStart` and all 9 secondary hooks (`L9-L113`) and strip `/mcp` + `/v1/mcp`.",
+        "src/wizard.mjs: support `setup --local` in `runCliSetupWizard` (`L671-L815`) and `already_connected` in `handleConnectAccount` (`L265-L280`).",
+        "opencode/memoreal-hooks.js: honor `MEMOREAL_LOCAL_ONLY=0` env override, strip `/mcp`, and include `localOnly` in `sessionStartContextCache` key (`< 500` lines).",
+        "bin/memoreal-hook.mjs: honor `MEMOREAL_LOCAL_ONLY=0` env override and strip `/mcp` + `/v1/mcp` in `resolveCloudConfig` (`L46-L235`).",
+        "test/hooks-onboarding.test.mjs: add unit tests verifying `hooks/hooks.json` local mode, `MEMOREAL_LOCAL_ONLY=0` override, `/mcp` stripping, and hot-reload."
       ],
       "ownedFiles": [
-        "src/server.mjs",
+        "hooks/hooks.json",
         "src/wizard.mjs",
         "opencode/memoreal-hooks.js",
         "bin/memoreal-hook.mjs",
@@ -95,9 +95,10 @@ Today: 2026-12-02
         "prd/011-local-loopback-and-connect-e2e.md",
         "prd/011-local-loopback-and-connect-e2e/part-1.md",
         "src/config-store.mjs",
+        "src/server.mjs",
         "test/unified-plugin-parity.e2e.test.mjs"
       ],
-      "verifyCmd": "node --test ./test/hooks-onboarding.test.mjs ./test/unified-plugin-parity.e2e.test.mjs"
+      "verifyCmd": "node --test ./test/hooks-onboarding.test.mjs ./test/unified-plugin-parity.e2e.test.mjs ./test/wizard-unit.test.mjs"
     },
     {
       "id": "WS-2",
@@ -134,10 +135,12 @@ Today: 2026-12-02
       "title": "End-to-end local-only engine mode, non-clobbering setup, mcp.memoreal.kolivri.com & 3-click connect suite",
       "description": "Add test/local-mode-and-connect.e2e.test.mjs exercising install.sh --local, stdio keyless local RPC, hooks, Cloud 3-click pairing, and mcp.memoreal.kolivri.com normalization.",
       "atomicChanges": [
-        "test/local-mode-and-connect.e2e.test.mjs: add end-to-end flow test covering `install.sh --local` + re-run preservation, stdio MCP keyless local calls, OpenCode/Claude hooks, Cloud 3-click device pairing hot-reload, and `mcp.memoreal.kolivri.com` normalization."
+        "test/local-mode-and-connect.e2e.test.mjs: add end-to-end flow test covering `install.sh --local` + re-run preservation, stdio MCP keyless local calls, OpenCode/Claude hooks, Cloud 3-click device pairing hot-reload, and `mcp.memoreal.kolivri.com` normalization.",
+        "test/connect-wizard.test.mjs: set and restore `process.env.MEMOREAL_HOME = tempHooksHome` in subtest 5 (`L877-L925`) so real host `~/.memoreal/config.env` never leaks into unregistered hook assertions."
       ],
       "ownedFiles": [
-        "test/local-mode-and-connect.e2e.test.mjs"
+        "test/local-mode-and-connect.e2e.test.mjs",
+        "test/connect-wizard.test.mjs"
       ],
       "readOnlyContext": [
         "prd/011-local-loopback-and-connect-e2e.md",
@@ -146,8 +149,7 @@ Today: 2026-12-02
         "src/server.mjs",
         "src/wizard.mjs",
         "opencode/memoreal-hooks.js",
-        "bin/memoreal-hook.mjs",
-        "test/connect-wizard.test.mjs"
+        "bin/memoreal-hook.mjs"
       ],
       "verifyCmd": "node --test ./test/local-mode-and-connect.e2e.test.mjs ./test/connect-wizard.test.mjs"
     }
@@ -158,10 +160,12 @@ Today: 2026-12-02
 ## Implementation Results
 
 - **Status**: Completed (`WS-0`..`WS-3`).
-- **Deviations**: Added `resources/templates/list` JSON-RPC handler (`{ resourceTemplates: [] }`) in `WS-1` (`src/server.mjs`) after auditing `@modelcontextprotocol/sdk` v1.32.2 `listResourceTemplates()` behavior; kept `opencode/memoreal-hooks.js` at `488` lines (`< 500` line parity limit).
+- **Deviations**:
+  - Added `resources/templates/list` JSON-RPC handler (`{ resourceTemplates: [] }`) in `src/server.mjs` after auditing `@modelcontextprotocol/sdk` v1.32.2 `listResourceTemplates()` behavior.
+  - Updated `hooks/hooks.json` across `SessionStart` and all 9 secondary hooks alongside `opencode/memoreal-hooks.js` (`492` lines `< 500`) and `bin/memoreal-hook.mjs` (`fs.realpathSync` macOS symlink guard), added `setup --local` to `src/wizard.mjs`, and guarded `install.sh` Cloud mode against clobbering existing local `memoria` entries.
 - **Test Results**:
   - `WS-0` (`test/config-store.test.mjs`): `63/63` passing.
-  - `WS-1` (`test/hooks-onboarding.test.mjs`, `test/unified-plugin-parity.e2e.test.mjs`): `55/55` passing.
-  - `WS-2` (`test/readme-and-install.test.mjs`): `37/37` passing.
-  - `WS-3` (`test/local-mode-and-connect.e2e.test.mjs`, `test/connect-wizard.test.mjs`): `10/10` passing.
-  - Full repository suite (`npm test`): `412/412` passing (`0` failures, `0` skips).
+  - `WS-1` (`test/hooks-onboarding.test.mjs`, `test/unified-plugin-parity.e2e.test.mjs`, `test/wizard-unit.test.mjs`): `100/100` passing.
+  - `WS-2` (`test/readme-and-install.test.mjs`): `39/39` passing.
+  - `WS-3` (`test/local-mode-and-connect.e2e.test.mjs`, `test/connect-wizard.test.mjs`): `12/12` passing.
+  - Full repository suite (`npm test`): `421/421` passing (`0` failures, `0` skips).

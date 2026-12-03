@@ -3,6 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import cp from "node:child_process"
+import { fileURLToPath } from "node:url"
 import { deriveNamespaceCrossOs, resolveProjectNamespaceInfo, MEMOREAL_CLIENT_VERSION } from "./memoreal-ns.mjs"
 
 export function isPlaceholderApiKey(raw) {
@@ -77,18 +78,16 @@ export function resolveCloudConfig(customHome) {
   }
 
   const isForceUnregistered = process.env.MEMOREAL_FORCE_UNREGISTERED === "1" || process.env.MEMORIA_FORCE_UNREGISTERED === "1"
-  const localOnly = !isForceUnregistered && (
-    process.env.MEMOREAL_LOCAL_ONLY === "1" ||
-    process.env.MEMORIA_LOCAL_ONLY === "1" ||
-    process.env.MEMOREAL_LOCAL_ONLY === "true" ||
-    process.env.MEMORIA_LOCAL_ONLY === "true" ||
-    (!isExplicitEmptyAmbientKey && (
-      fileVars.MEMOREAL_LOCAL_ONLY === "1" ||
-      fileVars.MEMORIA_LOCAL_ONLY === "1" ||
-      fileVars.MEMOREAL_LOCAL_ONLY === "true" ||
-      fileVars.MEMORIA_LOCAL_ONLY === "true"
-    ))
-  )
+  let localOnly = false
+  if (!isForceUnregistered) {
+    const rawEnvLo = process.env.MEMOREAL_LOCAL_ONLY ?? process.env.MEMORIA_LOCAL_ONLY
+    if (rawEnvLo !== undefined && String(rawEnvLo).trim() !== "") {
+      localOnly = /^(1|true)$/i.test(String(rawEnvLo).trim())
+    } else if (!isExplicitEmptyAmbientKey) {
+      const rawFileLo = fileVars.MEMOREAL_LOCAL_ONLY ?? fileVars.MEMORIA_LOCAL_ONLY
+      localOnly = /^(1|true)$/i.test(String(rawFileLo || "").trim())
+    }
+  }
 
   const rawUrl =
     process.env.MEMOREAL_API_URL ||
@@ -99,7 +98,7 @@ export function resolveCloudConfig(customHome) {
     (!isExplicitEmptyAmbientKey ? (fileVars.MEMOREAL_URL || fileVars.MEMORIA_URL) : "") ||
     (localOnly ? "http://127.0.0.1:3000" : "https://memoreal.kolivri.com")
 
-  const candidateUrl = rawUrl.replace(/\/v1\/mcp\/?$/, "").replace(/\/+$/, "")
+  const candidateUrl = rawUrl.replace(/\/(?:v1\/)?mcp(?:\/+)?$/i, "").replace(/\/+$/, "")
   const isSafeUrl =
     /^https:\/\/[A-Za-z0-9._:-]+(\/[A-Za-z0-9._/-]*)?$/.test(candidateUrl) ||
     /^http:\/\/(localhost|127\.0\.0\.1)(:[0-9]+)?(\/[A-Za-z0-9._/-]*)?$/.test(candidateUrl)
@@ -502,4 +501,15 @@ async function runHook() {
   }
 }
 
-runHook().catch(() => process.exit(0))
+const isDirectRun = (() => {
+  if (!process.argv[1]) return false
+  const selfPath = fileURLToPath(import.meta.url)
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(selfPath)
+  } catch {
+    return path.resolve(process.argv[1]) === selfPath
+  }
+})()
+if (isDirectRun) {
+  runHook().catch(() => process.exit(0))
+}

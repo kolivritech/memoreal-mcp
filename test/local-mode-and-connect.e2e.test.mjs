@@ -1,4 +1,4 @@
-import { describe, it, before, after } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -182,9 +182,11 @@ describe('End-to-End Local-Only Engine Mode, Non-Clobbering Setup & Connect Suit
 
     const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-local-e2e-'));
     try {
-      // Pre-create .cursor directory so .cursor/mcp.json is detected and written
+      // Pre-create .cursor and .claude directories so .cursor/mcp.json and .claude/settings.json are provisioned
       fs.mkdirSync(path.join(tempHome, '.cursor'), { recursive: true });
       fs.writeFileSync(path.join(tempHome, '.cursor', 'mcp.json'), JSON.stringify({ mcpServers: {} }, null, 2));
+      fs.mkdirSync(path.join(tempHome, '.claude'), { recursive: true });
+      fs.writeFileSync(path.join(tempHome, '.claude', 'settings.json'), JSON.stringify({ hooks: {} }, null, 2));
 
       // 1. Run bash install.sh --local
       const install1 = cp.spawnSync('bash', [path.join(PKG_ROOT, 'install.sh'), '--local'], {
@@ -198,6 +200,7 @@ describe('End-to-End Local-Only Engine Mode, Non-Clobbering Setup & Connect Suit
           MEMOREAL_NONINTERACTIVE: '1',
           MEMOREAL_SKIP_CLAUDE_CLI: '1',
         },
+        stdio: ['ignore', 'pipe', 'pipe'],
         encoding: 'utf8',
       });
       assert.equal(install1.status, 0, `install.sh --local failed: ${install1.stderr}\n${install1.stdout}`);
@@ -237,6 +240,7 @@ describe('End-to-End Local-Only Engine Mode, Non-Clobbering Setup & Connect Suit
           MEMOREAL_NONINTERACTIVE: '1',
           MEMOREAL_SKIP_CLAUDE_CLI: '1',
         },
+        stdio: ['ignore', 'pipe', 'pipe'],
         encoding: 'utf8',
       });
       assert.equal(install2.status, 0, `install.sh re-run failed: ${install2.stderr}\n${install2.stdout}`);
@@ -328,14 +332,134 @@ describe('End-to-End Local-Only Engine Mode, Non-Clobbering Setup & Connect Suit
             MEMOREAL_API_KEY: '',
             MEMORIA_API_KEY: '',
           },
+          stdio: ['ignore', 'pipe', 'pipe'],
           encoding: 'utf8',
         }
       );
       assert.equal(hookProc.status, 0);
       assert.ok(!hookProc.stdout.includes('Memoreal Cloud is not yet connected'));
       assert.ok(!hookProc.stdout.includes('Polite Onboarding Action'));
+
+      // 7. Verify installed ~/.claude/settings.json hooks work keylessly against local 127.0.0.1:<port>
+      const claudeSettingsPath = path.join(tempHome, '.claude', 'settings.json');
+      const claudeSettings = JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf8'));
+
+      const sessionStartHookCmd = claudeSettings?.hooks?.SessionStart?.[0]?.hooks?.[0]?.command;
+      assert.ok(sessionStartHookCmd, 'SessionStart hook command must be present in settings.json');
+
+      const claudeStartProc = await new Promise((resolve, reject) => {
+        const child = cp.spawn('bash', ['-c', sessionStartHookCmd], {
+          cwd: PKG_ROOT,
+          env: {
+            ...process.env,
+            HOME: tempHome,
+            USERPROFILE: tempHome,
+            MEMOREAL_HOME: tempHome,
+            MEMOREAL_API_URL: localUrl,
+            MEMOREAL_API_KEY: '',
+            MEMORIA_API_KEY: '',
+          },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (d) => { stdout += d.toString(); });
+        child.stderr.on('data', (d) => { stderr += d.toString(); });
+        child.stdin.end();
+        child.on('error', reject);
+        child.on('close', (status, signal) => {
+          resolve({ status, signal, stdout, stderr });
+        });
+      });
+      assert.equal(claudeStartProc.status, 0, `claudeStartProc failed: ${claudeStartProc.stderr}`);
+      assert.ok(!claudeStartProc.stdout.includes('[memoreal-setup-wizard]'));
+      assert.ok(!claudeStartProc.stdout.includes('Memoreal Cloud is not yet connected'));
+
+      const postToolWriteGroup = claudeSettings?.hooks?.PostToolUse?.find((g) => g.matcher === 'Write');
+      const postToolWriteCmd = postToolWriteGroup?.hooks?.[0]?.command;
+      assert.ok(postToolWriteCmd, 'PostToolUse Write hook command must be present in settings.json');
+
+      const claudeWriteProc = await new Promise((resolve, reject) => {
+        const child = cp.spawn('bash', ['-c', postToolWriteCmd], {
+          cwd: PKG_ROOT,
+          env: {
+            ...process.env,
+            HOME: tempHome,
+            USERPROFILE: tempHome,
+            MEMOREAL_HOME: tempHome,
+            MEMOREAL_API_URL: localUrl,
+            MEMOREAL_API_KEY: '',
+            MEMORIA_API_KEY: '',
+          },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (d) => { stdout += d.toString(); });
+        child.stderr.on('data', (d) => { stderr += d.toString(); });
+        child.stdin.write(JSON.stringify({ tool_input: { file_path: 'src/demo.js' } }));
+        child.stdin.end();
+        child.on('error', reject);
+        child.on('close', (status, signal) => {
+          resolve({ status, signal, stdout, stderr });
+        });
+      });
+      assert.equal(claudeWriteProc.status, 0, `claudeWriteProc failed: ${claudeWriteProc.stderr}`);
+      assert.ok(claudeWriteProc.stdout.includes('[memoreal-encode-code]'));
+      assert.ok(!claudeWriteProc.stdout.includes('[memoreal-setup-wizard]'));
+      assert.ok(!claudeWriteProc.stdout.includes('Memoreal Cloud is not yet connected'));
     } finally {
       await new Promise((resolve) => localServer.close(resolve));
+      fs.rmSync(tempHome, { recursive: true, force: true });
+    }
+  });
+
+  it('E2E 1b — MEMOREAL_API_URL with trailing /v1/mcp writes clean single /v1/mcp in install.sh --local', async () => {
+    const dummyServer = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok' }));
+    });
+    await new Promise((resolve) => dummyServer.listen(0, '127.0.0.1', resolve));
+    const dummyPort = dummyServer.address().port;
+    const dummyUrl = `http://127.0.0.1:${dummyPort}`;
+
+    const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-local-trailing-'));
+    try {
+      fs.mkdirSync(path.join(tempHome, '.cursor'), { recursive: true });
+      fs.writeFileSync(path.join(tempHome, '.cursor', 'mcp.json'), JSON.stringify({ mcpServers: {} }, null, 2));
+
+      const res = cp.spawnSync('bash', [path.join(PKG_ROOT, 'install.sh'), '--local'], {
+        cwd: PKG_ROOT,
+        env: {
+          ...process.env,
+          HOME: tempHome,
+          USERPROFILE: tempHome,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_URL: `${dummyUrl}/v1/mcp`,
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8',
+      });
+      assert.equal(res.status, 0);
+
+      const memorealEnv = fs.readFileSync(path.join(tempHome, '.memoreal', 'config.env'), 'utf8');
+      assert.ok(memorealEnv.includes(`MEMOREAL_URL="${dummyUrl}/v1/mcp"`));
+      assert.ok(memorealEnv.includes(`MEMOREAL_API_URL="${dummyUrl}"`));
+      assert.equal(memorealEnv.includes('/v1/mcp/v1/mcp'), false);
+
+      const cursorMcp = JSON.parse(fs.readFileSync(path.join(tempHome, '.cursor', 'mcp.json'), 'utf8'));
+      assert.equal(cursorMcp.mcpServers.memoreal.url, `${dummyUrl}/v1/mcp`);
+      assert.equal(cursorMcp.mcpServers.memoreal.url.includes('/v1/mcp/v1/mcp'), false);
+
+      const opencodeMcp = JSON.parse(
+        fs.readFileSync(path.join(tempHome, '.config', 'opencode', 'opencode.json'), 'utf8')
+      );
+      assert.equal(opencodeMcp.mcp.memoreal.url, `${dummyUrl}/v1/mcp`);
+      assert.equal(opencodeMcp.mcp.memoreal.url.includes('/v1/mcp/v1/mcp'), false);
+    } finally {
+      await new Promise((resolve) => dummyServer.close(resolve));
       fs.rmSync(tempHome, { recursive: true, force: true });
     }
   });
@@ -520,7 +644,15 @@ describe('End-to-End Local-Only Engine Mode, Non-Clobbering Setup & Connect Suit
     }
   });
 
-  it('E2E 3 — Non-Clobbering Local memoria Preservation During Cloud memoreal Setup', () => {
+  it('E2E 3 — Non-Clobbering Local memoria Preservation During Cloud memoreal Setup', async () => {
+    const cloudMock = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok' }));
+    });
+    await new Promise((resolve) => cloudMock.listen(0, '127.0.0.1', resolve));
+    const cloudPort = cloudMock.address().port;
+    const cloudUrl = `http://127.0.0.1:${cloudPort}`;
+
     const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-preserve-e2e-'));
     try {
       const opencodeDir = path.join(tempHome, '.config', 'opencode');
@@ -563,6 +695,7 @@ describe('End-to-End Local-Only Engine Mode, Non-Clobbering Setup & Connect Suit
         )
       );
 
+      // Verify configureDetectedIdes preserves local memoria entry
       configureDetectedIdes({
         apiKey: 'mem_dev_cloud_123',
         apiUrl: 'https://mcp.memoreal.kolivri.com',
@@ -590,7 +723,49 @@ describe('End-to-End Local-Only Engine Mode, Non-Clobbering Setup & Connect Suit
         'http://localhost:3000/v1/mcp',
         'Existing local memoria entry in cursor mcp.json must be preserved untouched'
       );
+
+      // Also verify MEMOREAL_API_KEY=mem_dev_cloud_123 bash install.sh preserves local memoria
+      const installRes = cp.spawnSync('bash', [path.join(PKG_ROOT, 'install.sh')], {
+        cwd: PKG_ROOT,
+        env: {
+          ...process.env,
+          HOME: tempHome,
+          USERPROFILE: tempHome,
+          MEMOREAL_HOME: tempHome,
+          MEMOREAL_API_URL: cloudUrl,
+          MEMOREAL_URL: `${cloudUrl}/v1/mcp`,
+          MEMOREAL_API_KEY: 'mem_dev_cloud_123',
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8',
+      });
+      assert.equal(installRes.status, 0);
+
+      const opencodeAfterInstall = JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf8'));
+      assert.ok(
+        opencodeAfterInstall.mcp.memoreal.url.includes(`${cloudPort}/v1/mcp`) ||
+          opencodeAfterInstall.mcp.memoreal.url.includes('memoreal.kolivri.com')
+      );
+      assert.equal(
+        opencodeAfterInstall.mcp.memoria.url,
+        'http://localhost:3000/v1/mcp',
+        'memoria in opencode.json must survive install.sh'
+      );
+
+      const cursorAfterInstall = JSON.parse(fs.readFileSync(cursorJsonPath, 'utf8'));
+      assert.ok(
+        cursorAfterInstall.mcpServers.memoreal.url.includes(`${cloudPort}/v1/mcp`) ||
+          cursorAfterInstall.mcpServers.memoreal.url.includes('memoreal.kolivri.com')
+      );
+      assert.equal(
+        cursorAfterInstall.mcpServers.memoria.url,
+        'http://localhost:3000/v1/mcp',
+        'memoria in cursor mcp.json must survive install.sh'
+      );
     } finally {
+      await new Promise((resolve) => cloudMock.close(resolve));
       fs.rmSync(tempHome, { recursive: true, force: true });
     }
   });
@@ -658,6 +833,70 @@ describe('End-to-End Local-Only Engine Mode, Non-Clobbering Setup & Connect Suit
       } finally {
         fs.rmSync(tempHome, { recursive: true, force: true });
       }
+    }
+  });
+
+  it('E2E 5 — MEMOREAL_LOCAL_ONLY=0 in env overrides MEMOREAL_LOCAL_ONLY="1" in config.env', async () => {
+    const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-override-e2e-'));
+    try {
+      const memorealDir = path.join(tempHome, '.memoreal');
+      fs.mkdirSync(memorealDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(memorealDir, 'config.env'),
+        'MEMOREAL_LOCAL_ONLY="1"\n'
+      );
+
+      // 1. Without env override, localOnly is true
+      assert.equal(isLocalOnlyMode({ homeDir: tempHome }), true);
+      assert.equal(resolveEffectiveApiUrl('', { homeDir: tempHome }), 'http://127.0.0.1:3000');
+
+      // 2. With MEMOREAL_LOCAL_ONLY=0 or MEMORIA_LOCAL_ONLY=0 in env, overrides to false
+      assert.equal(isLocalOnlyMode({ homeDir: tempHome, env: { MEMOREAL_LOCAL_ONLY: '0' } }), false);
+      assert.equal(isLocalOnlyMode({ homeDir: tempHome, env: { MEMORIA_LOCAL_ONLY: '0' } }), false);
+      assert.equal(isLocalOnlyMode({ homeDir: tempHome, env: { MEMOREAL_LOCAL_ONLY: 'false' } }), false);
+      assert.equal(isLocalOnlyMode({ homeDir: tempHome, env: { MEMORIA_LOCAL_ONLY: 'false' } }), false);
+
+      assert.equal(
+        resolveEffectiveApiUrl('', { homeDir: tempHome, env: { MEMOREAL_LOCAL_ONLY: '0' } }),
+        'https://memoreal.kolivri.com'
+      );
+
+      // 3. Stdio server with MEMOREAL_LOCAL_ONLY=0 does NOT consider itself local_only
+      const client = createStdioMcpClient({
+        MEMOREAL_HOME: tempHome,
+        MEMOREAL_LOCAL_ONLY: '0',
+        MEMORIA_LOCAL_ONLY: '0',
+        MEMOREAL_API_KEY: '',
+        MEMORIA_API_KEY: '',
+        MEMOREAL_NO_BROWSER: '1',
+      });
+
+      try {
+        await client.request('initialize', {
+          protocolVersion: '2024-11-05',
+          clientInfo: { name: 'OpenCode', version: '2.0.0' },
+        });
+
+        const statusRes = await client.request('tools/call', {
+          name: 'connect_account',
+          arguments: { action: 'status' },
+        });
+        const statusData = JSON.parse(statusRes.result.content[0].text);
+        assert.equal(statusData.status, 'not_started');
+        assert.equal(statusData.local_only, undefined);
+
+        const encodeRes = await client.request('tools/call', {
+          name: 'encode_memory',
+          arguments: { content: 'Should fail with unauthenticated error' },
+        });
+        assert.equal(encodeRes.result.isError, true);
+        const errText = encodeRes.result.content[0].text;
+        assert.ok(errText.includes('Missing Memoreal API key'));
+      } finally {
+        await client.close();
+      }
+    } finally {
+      fs.rmSync(tempHome, { recursive: true, force: true });
     }
   });
 });

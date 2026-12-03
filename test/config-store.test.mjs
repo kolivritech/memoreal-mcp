@@ -456,7 +456,7 @@ describe('config-store', () => {
         'https://env.url'
       );
       assert.equal(
-        resolveEffectiveApiUrl(undefined, { env: {} }),
+        resolveEffectiveApiUrl(undefined, { env: {}, homeDir: tmpDir }),
         'https://memoreal.kolivri.com'
       );
     });
@@ -479,10 +479,19 @@ describe('config-store', () => {
       assert.equal(isLocalOnlyMode({ env: { MEMORIA_LOCAL_ONLY: '1' } }), true);
       assert.equal(isLocalOnlyMode({ env: { MEMOREAL_LOCAL_ONLY: 'true' } }), true);
       assert.equal(isLocalOnlyMode({ env: { MEMORIA_LOCAL_ONLY: 'true' } }), true);
+      assert.equal(isLocalOnlyMode({ env: { MEMOREAL_LOCAL_ONLY: 'TRUE' } }), true);
+      assert.equal(isLocalOnlyMode({ env: { MEMOREAL_LOCAL_ONLY: 'True' } }), true);
+      assert.equal(isLocalOnlyMode({ env: { MEMORIA_LOCAL_ONLY: 'TRUE' } }), true);
+      assert.equal(isLocalOnlyMode({ env: { MEMORIA_LOCAL_ONLY: 'True' } }), true);
       assert.equal(isLocalOnlyMode({ env: { MEMOREAL_LOCAL_ONLY: '0' } }), false);
       assert.equal(isLocalOnlyMode({ env: { MEMORIA_LOCAL_ONLY: '0' } }), false);
       assert.equal(isLocalOnlyMode({ env: { MEMOREAL_LOCAL_ONLY: 'false' } }), false);
-      assert.equal(isLocalOnlyMode({ env: {} }), false);
+      assert.equal(isLocalOnlyMode({ env: { MEMORIA_LOCAL_ONLY: 'false' } }), false);
+      assert.equal(isLocalOnlyMode({ env: { MEMOREAL_LOCAL_ONLY: 'FALSE' } }), false);
+      assert.equal(isLocalOnlyMode({ env: { MEMORIA_LOCAL_ONLY: 'FALSE' } }), false);
+      assert.equal(isLocalOnlyMode({ env: { MEMOREAL_LOCAL_ONLY: 'False' } }), false);
+      assert.equal(isLocalOnlyMode({ env: { MEMORIA_LOCAL_ONLY: 'False' } }), false);
+      assert.equal(isLocalOnlyMode({ env: {}, homeDir: tmpDir }), false);
     });
 
     it('reads MEMOREAL_LOCAL_ONLY / MEMORIA_LOCAL_ONLY from saved config.env', () => {
@@ -498,6 +507,31 @@ describe('config-store', () => {
         resolveEffectiveApiUrl(undefined, { homeDir: tmpDir }),
         'http://127.0.0.1:3000'
       );
+
+      // Verify case-insensitive variants: 'TRUE', 'True', 'FALSE', '0'
+      fs.writeFileSync(
+        path.join(memoriaDir, 'config.env'),
+        'MEMOREAL_LOCAL_ONLY="TRUE"\n'
+      );
+      assert.equal(isLocalOnlyMode({ homeDir: tmpDir }), true);
+
+      fs.writeFileSync(
+        path.join(memoriaDir, 'config.env'),
+        'MEMOREAL_LOCAL_ONLY="True"\n'
+      );
+      assert.equal(isLocalOnlyMode({ homeDir: tmpDir }), true);
+
+      fs.writeFileSync(
+        path.join(memoriaDir, 'config.env'),
+        'MEMOREAL_LOCAL_ONLY="FALSE"\n'
+      );
+      assert.equal(isLocalOnlyMode({ homeDir: tmpDir }), false);
+
+      fs.writeFileSync(
+        path.join(memoriaDir, 'config.env'),
+        'MEMOREAL_LOCAL_ONLY="0"\n'
+      );
+      assert.equal(isLocalOnlyMode({ homeDir: tmpDir }), false);
     });
 
     it('resolveEffectiveApiUrl resolves http://127.0.0.1:3000 in local-only mode, defaulting to https://memoreal.kolivri.com otherwise', () => {
@@ -515,7 +549,7 @@ describe('config-store', () => {
       );
       // Without local-only mode, defaults to cloud URL
       assert.equal(
-        resolveEffectiveApiUrl(undefined, { env: {} }),
+        resolveEffectiveApiUrl(undefined, { env: {}, homeDir: tmpDir }),
         'https://memoreal.kolivri.com'
       );
     });
