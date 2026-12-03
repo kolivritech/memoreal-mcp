@@ -215,11 +215,46 @@ describe('OpenCode /memoreal-connect auto-poll & opencode.json hot-reload E2E', 
         MEMORIA_SKIP_CLAUDE_CLI: '1',
       };
 
+      // Pre-seed stale legacy memoria-* commands and skills to verify active cleanup by install.sh
+      const staleOpencodeCmd1 = path.join(tmpHome, '.config', 'opencode', 'commands', 'memoria-connect.md');
+      const staleOpencodeCmd2 = path.join(tmpHome, '.config', 'opencode', 'commands', 'memoria-doctor.md');
+      const staleClaudeCmd = path.join(tmpHome, '.claude', 'commands', 'memoria-connect.md');
+      const staleAgentSkill = path.join(tmpHome, '.agents', 'skills', 'source-command-memoria-doctor', 'SKILL.md');
+
+      fs.mkdirSync(path.dirname(staleOpencodeCmd1), { recursive: true });
+      fs.writeFileSync(staleOpencodeCmd1, '# Stale memoria-connect\n');
+      fs.writeFileSync(staleOpencodeCmd2, '# Stale memoria-doctor\n');
+
+      fs.mkdirSync(path.dirname(staleClaudeCmd), { recursive: true });
+      fs.writeFileSync(staleClaudeCmd, '# Stale claude memoria-connect\n');
+
+      fs.mkdirSync(path.dirname(staleAgentSkill), { recursive: true });
+      fs.writeFileSync(staleAgentSkill, '# Stale agent skill\n');
+
+      assert.ok(fs.existsSync(staleOpencodeCmd1));
+      assert.ok(fs.existsSync(staleOpencodeCmd2));
+      assert.ok(fs.existsSync(staleClaudeCmd));
+      assert.ok(fs.existsSync(staleAgentSkill));
+
       child_process.execFileSync('bash', ['install.sh'], {
         cwd: REPO_ROOT,
         env: installEnv,
         stdio: 'pipe',
       });
+
+      // Assert all four stale memoria-* artifacts were actively cleaned up by install.sh
+      assert.equal(fs.existsSync(staleOpencodeCmd1), false, 'stale memoria-connect.md in opencode commands must be removed');
+      assert.equal(fs.existsSync(staleOpencodeCmd2), false, 'stale memoria-doctor.md in opencode commands must be removed');
+      assert.equal(fs.existsSync(staleClaudeCmd), false, 'stale memoria-connect.md in claude commands must be removed');
+      assert.equal(fs.existsSync(staleAgentSkill), false, 'stale source-command-memoria-doctor/SKILL.md must be removed');
+      assert.equal(fs.existsSync(path.dirname(staleAgentSkill)), false, 'stale source-command-memoria-doctor dir must be removed');
+
+      // Assert .config/opencode/commands/memoreal-connect.md exists and contains valid skill definition
+      const memorealConnectCmd = path.join(tmpHome, '.config', 'opencode', 'commands', 'memoreal-connect.md');
+      assert.ok(fs.existsSync(memorealConnectCmd), 'memoreal-connect.md must exist in opencode commands');
+      const memorealConnectContent = fs.readFileSync(memorealConnectCmd, 'utf8');
+      assert.match(memorealConnectContent, /connect_account/);
+      assert.match(memorealConnectContent, /memoreal-connect/);
 
       const helperPath = path.join(opencodeDir, 'bin', 'memoreal-connect-helper.mjs');
       assert.ok(fs.existsSync(helperPath), 'memoreal-connect-helper.mjs must be installed in opencode/bin');

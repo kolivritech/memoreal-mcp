@@ -1121,29 +1121,26 @@ describe('Repository Security & Supply-Chain Hardening', () => {
 });
 
 describe('memoreal-connect-helper and Connect Skills Verification', () => {
-  it('skills/memoreal-connect/SKILL.md and skills/memoria-connect/SKILL.md document action: "wait" and memoreal-connect-helper.mjs without hardcoding claude-code', () => {
+  it('skills/memoreal-connect/SKILL.md documents action: "wait" and memoreal-connect-helper.mjs without hardcoding claude-code', () => {
     const memorealSkillPath = path.join(REPO_ROOT, 'skills', 'memoreal-connect', 'SKILL.md');
-    const memoriaSkillPath = path.join(REPO_ROOT, 'skills', 'memoria-connect', 'SKILL.md');
 
-    for (const skillPath of [memorealSkillPath, memoriaSkillPath]) {
-      assert.ok(fs.existsSync(skillPath), `${skillPath} must exist`);
-      const content = fs.readFileSync(skillPath, 'utf8');
+    assert.ok(fs.existsSync(memorealSkillPath), `${memorealSkillPath} must exist`);
+    const content = fs.readFileSync(memorealSkillPath, 'utf8');
 
-      // Verifies action: "wait"
-      assert.match(content, /action["']?\s*:\s*["']wait["']/);
-      assert.match(content, /wait_timeout_sec/);
+    // Verifies action: "wait"
+    assert.match(content, /action["']?\s*:\s*["']wait["']/);
+    assert.match(content, /wait_timeout_sec/);
 
-      // Verifies memoreal-connect-helper.mjs
-      assert.match(content, /memoreal-connect-helper\.mjs/);
+    // Verifies memoreal-connect-helper.mjs
+    assert.match(content, /memoreal-connect-helper\.mjs/);
 
-      // Verifies IDE auto-detection without hardcoding claude-code as sole IDE
-      assert.match(content, /opencode/i);
-      assert.match(content, /cursor/i);
-      assert.match(content, /claude-code/i);
-      assert.match(content, /Never hardcode.*claude-code.*when running in OpenCode/i);
-      assert.ok(!content.includes('\'{"client_name":"Claude Code","tool":"claude-code"}\''), 'Must not hardcode claude-code in device start payload');
-      assert.match(content, /OPENCODE_SESSION_ID/, 'Must check OPENCODE_SESSION_ID in bash fallback');
-    }
+    // Verifies IDE auto-detection without hardcoding claude-code as sole IDE
+    assert.match(content, /opencode/i);
+    assert.match(content, /cursor/i);
+    assert.match(content, /claude-code/i);
+    assert.match(content, /Never hardcode.*claude-code.*when running in OpenCode/i);
+    assert.ok(!content.includes('\'{"client_name":"Claude Code","tool":"claude-code"}\''), 'Must not hardcode claude-code in device start payload');
+    assert.match(content, /OPENCODE_SESSION_ID/, 'Must check OPENCODE_SESSION_ID in bash fallback');
   });
 
   it('provisionMemorealAgentAssets provisions memoreal-connect-helper.mjs to ~/.memoreal/bin and opencode/bin', async () => {
@@ -1171,6 +1168,93 @@ describe('memoreal-connect-helper and Connect Skills Verification', () => {
         const statOpencode = fs.statSync(opencodeHelper);
         assert.ok((statOpencode.mode & 0o100) !== 0, 'opencode memoreal-connect-helper.mjs must be executable');
       }
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('provisionMemorealAgentAssets cleans pre-seeded stale memoria commands and skills', async () => {
+    const { provisionMemorealAgentAssets } = await import('../src/config-store.mjs');
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-provision-stale-'));
+    const tmpXdg = path.join(tmpHome, 'xdg');
+    const opencodeDir = path.join(tmpXdg, 'opencode');
+    const claudeDir = path.join(tmpHome, '.claude');
+    const codexDir = path.join(tmpHome, '.codex');
+    const dotAgentsDir = path.join(tmpHome, '.agents');
+
+    const staleFiles = [
+      path.join(opencodeDir, 'commands', 'memoria-connect.md'),
+      path.join(opencodeDir, 'commands', 'memoria-doctor.md'),
+      path.join(opencodeDir, 'skills', 'memoria-doctor', 'SKILL.md'),
+      path.join(claudeDir, 'commands', 'memoria-connect.md'),
+      path.join(claudeDir, 'skills', 'memoria-doctor', 'SKILL.md'),
+      path.join(codexDir, 'skills', 'memoria-doctor', 'SKILL.md'),
+      path.join(dotAgentsDir, 'skills', 'source-command-memoria-doctor', 'SKILL.md'),
+    ];
+
+    for (const f of staleFiles) {
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, '# stale legacy command\n');
+    }
+
+    try {
+      provisionMemorealAgentAssets({
+        homeDir: tmpHome,
+        env: { XDG_CONFIG_HOME: tmpXdg },
+        preferredTool: 'opencode',
+      });
+
+      for (const f of staleFiles) {
+        assert.ok(!fs.existsSync(f), `Stale file ${f} must be removed by provisionMemorealAgentAssets`);
+      }
+      assert.ok(!fs.existsSync(path.join(opencodeDir, 'skills', 'memoria-doctor')), 'stale skill dir must be removed');
+      assert.ok(!fs.existsSync(path.join(dotAgentsDir, 'skills', 'source-command-memoria-doctor')), 'stale source-command dir must be removed');
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('install.sh actively cleans pre-seeded stale memoria commands and skills', () => {
+    const installShPath = path.join(REPO_ROOT, 'install.sh');
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-install-stale-'));
+    const tmpXdg = path.join(tmpHome, 'xdg');
+    const opencodeDir = path.join(tmpXdg, 'opencode');
+    const claudeDir = path.join(tmpHome, '.claude');
+    const dotAgentsDir = path.join(tmpHome, '.agents');
+
+    const staleFiles = [
+      path.join(claudeDir, 'commands', 'memoria-connect.md'),
+      path.join(opencodeDir, 'commands', 'memoria-connect.md'),
+      path.join(opencodeDir, 'commands', 'memoria-doctor.md'),
+      path.join(opencodeDir, 'skills', 'memoria-doctor', 'SKILL.md'),
+      path.join(claudeDir, 'skills', 'memoria-doctor', 'SKILL.md'),
+      path.join(dotAgentsDir, 'skills', 'source-command-memoria-doctor', 'SKILL.md'),
+    ];
+
+    for (const f of staleFiles) {
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, '# stale\n');
+    }
+
+    try {
+      const result = spawnSync('bash', [installShPath], {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          XDG_CONFIG_HOME: tmpXdg,
+          MEMOREAL_KEY: 'mem_dev_valid_key_for_testing_123',
+          MEMOREAL_NONINTERACTIVE: '1',
+          MEMOREAL_SKIP_CLAUDE_CLI: '1',
+        },
+        encoding: 'utf-8',
+      });
+      assert.equal(result.status, 0, `install.sh failed:\n${result.stderr}`);
+
+      for (const f of staleFiles) {
+        assert.ok(!fs.existsSync(f), `install.sh must remove stale file: ${f}`);
+      }
+      assert.ok(!fs.existsSync(path.join(opencodeDir, 'skills', 'memoria-doctor')), 'stale skill dir must be removed');
+      assert.ok(!fs.existsSync(path.join(dotAgentsDir, 'skills', 'source-command-memoria-doctor')), 'stale source-command dir must be removed');
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }
