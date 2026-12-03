@@ -14,6 +14,8 @@ import {
   main,
   VALID_ACTIONS,
 } from '../src/apify-main.mjs';
+import { POLITE_ONBOARDING_ACTION } from '../src/config-store.mjs';
+import { MCP_SERVER_INSTRUCTIONS } from '../src/schemas.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = path.resolve(__dirname, '..');
@@ -425,5 +427,20 @@ describe('Apify Actor Specification and Runner Suite', () => {
         delete process.env.MEMORIA_API_KEY;
       }
     }
+  });
+
+  it('validates POLITE_ONBOARDING_ACTION and MCP_SERVER_INSTRUCTIONS include action: "wait" and non-card client fallback', () => {
+    assert.ok(POLITE_ONBOARDING_ACTION.includes('action: "wait"'));
+    assert.ok(POLITE_ONBOARDING_ACTION.includes('wait_timeout_sec: 120'));
+    assert.ok(POLITE_ONBOARDING_ACTION.includes('Claude Desktop'));
+    assert.ok(POLITE_ONBOARDING_ACTION.includes('Windsurf'));
+    assert.ok(POLITE_ONBOARDING_ACTION.includes('3-Click Interactive In-Chat Wizard'));
+    assert.ok(POLITE_ONBOARDING_ACTION.includes('AskUserQuestion'));
+
+    assert.ok(MCP_SERVER_INSTRUCTIONS.includes('action: "wait"'));
+    assert.ok(MCP_SERVER_INSTRUCTIONS.includes('wait_timeout_sec: 120'));
+    assert.ok(MCP_SERVER_INSTRUCTIONS.includes('Claude Desktop'));
+    assert.ok(MCP_SERVER_INSTRUCTIONS.includes('3-Click Interactive In-Chat Wizard'));
+    assert.ok(MCP_SERVER_INSTRUCTIONS.includes('AskUserQuestion'));
   });
 });

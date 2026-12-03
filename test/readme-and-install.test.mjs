@@ -195,15 +195,30 @@ describe('bin/memoreal-ns and bin/memoria-ns Namespace Resolvers', () => {
 describe('Claude Code Plugin Manifest (.claude-plugin/plugin.json)', () => {
   const pluginJsonPath = path.join(REPO_ROOT, '.claude-plugin', 'plugin.json');
   const pkgJsonPath = path.join(REPO_ROOT, 'package.json');
+  const serverJsonPath = path.join(REPO_ROOT, 'server.json');
+  const manifestJsonPath = path.join(REPO_ROOT, 'manifest.json');
 
   it('exists and conforms to plugin manifest specification', () => {
     assert.ok(fs.existsSync(pluginJsonPath), '.claude-plugin/plugin.json must exist');
     const content = JSON.parse(fs.readFileSync(pluginJsonPath, 'utf-8'));
     assert.equal(content.name, 'memoreal');
-    assert.equal(content.version, '1.1.0');
+    assert.equal(content.version, '1.1.1');
     assert.ok(typeof content.description === 'string' && content.description.length > 20);
     assert.equal(content.author?.name, 'Kolivri');
     assert.equal(content.author?.url, 'https://memoreal.kolivri.com');
+
+    const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8'));
+    const server = JSON.parse(fs.readFileSync(serverJsonPath, 'utf-8'));
+    const manifest = JSON.parse(fs.readFileSync(manifestJsonPath, 'utf-8'));
+
+    assert.equal(pkg.version, '1.1.1', 'package.json version must be 1.1.1');
+    assert.equal(server.version, '1.1.1', 'server.json root version must be 1.1.1');
+    assert.equal(server.packages?.[0]?.version, '1.1.1', 'server.json packages[0].version must be 1.1.1');
+    assert.equal(manifest.version, '1.1.1', 'manifest.json version must be 1.1.1');
+
+    const apiKeyVar = server.packages?.[0]?.environmentVariables?.find((v) => v.name === 'MEMOREAL_API_KEY');
+    assert.ok(apiKeyVar, 'server.json must declare MEMOREAL_API_KEY');
+    assert.equal(apiKeyVar.isRequired, false, 'server.json MEMOREAL_API_KEY.isRequired must be false');
   });
 
   it('package.json files array includes .claude-plugin/', () => {

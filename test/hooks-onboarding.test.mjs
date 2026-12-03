@@ -1704,7 +1704,7 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
       }
     })
 
-    test("hooks.json SessionStart: sends X-Memoreal-Client-Version: 1.1.0 header", async () => {
+    test("hooks.json SessionStart: sends X-Memoreal-Client-Version: 1.1.1 header", async () => {
       let recordedHeaders = null
       const server = http.createServer((req, res) => {
         if (req.url === "/v1/health") {
@@ -1750,7 +1750,7 @@ describe("WS-3: Silent-When-Unregistered Hooks, Doctor Sync & Onboarding Wizard"
         assert.equal(res.status, 0)
         assert.equal(res.stderr, "")
         assert.ok(recordedHeaders, "Server should have received POST /v1/memories/context")
-        assert.equal(recordedHeaders["x-memoreal-client-version"], "1.1.0")
+        assert.equal(recordedHeaders["x-memoreal-client-version"], "1.1.1")
       } finally {
         if (typeof server.closeAllConnections === "function") {
           server.closeAllConnections()

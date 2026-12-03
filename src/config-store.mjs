@@ -9,8 +9,9 @@ export const POLITE_ONBOARDING_ACTION =
   'Polite Onboarding Action: Invite the user in chat to connect their free Memoreal account (1,000 free API calls & memories) in 1 click by calling the connect_account tool (opens Chrome OAuth automatically, zero copy-paste), or share https://memoreal.kolivri.com/connect (terminal wizard: npx -y @kolivri/memoreal-mcp setup). Never ask the user to paste their raw API key into chat.\n\n' +
   'Drive the 3-Click Interactive In-Chat Wizard using AskUserQuestion (Claude Code) or question (OpenCode & Cursor):\n' +
   '- Step 1: Present choice card "Connect in 1 Click via Google / Browser (Recommended)" vs "Skip for this session".\n' +
-  '- Step 2: Call connect_account({ action: "start" }) and present clickable https://memoreal.kolivri.com/connect?code=XXXX-YYYY link with "I clicked Authorize — Verify" card (calling connect_account({ action: "status" })).\n' +
-  '- Step 3: Once connected, present choice card "Yes — Index repo now (Recommended)" vs "Later".';
+  '- Step 2: Call connect_account({ action: "start" }), present clickable https://memoreal.kolivri.com/connect?code=XXXX-YYYY link, and immediately call connect_account({ action: "wait", wait_timeout_sec: 120 }) (showing the "I clicked Authorize — Verify" card calling connect_account({ action: "status" }) only if wait times out).\n' +
+  '- Step 3: Once connected, present choice card "Yes — Index repo now (Recommended)" vs "Later".\n\n' +
+  'For MCP clients without AskUserQuestion/question tools (such as Claude Desktop, Windsurf, VS Code, Cline, or Zed): immediately call connect_account({ action: "start" }), display the clickable verification link, and call connect_account({ action: "wait", wait_timeout_sec: 120 }).';
 
 export const ONBOARDING_WIZARD_PROMPT = POLITE_ONBOARDING_ACTION;
 

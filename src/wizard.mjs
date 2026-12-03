@@ -44,6 +44,46 @@ export function normalizeClientToolSlug(rawName) {
   return '';
 }
 
+export function detectCliHostIde(env = process.env, explicitTool = '') {
+  const explicitSlug = normalizeClientToolSlug(explicitTool);
+  const defaultLabelByTool = {
+    opencode: 'OpenCode',
+    'claude-code': 'Claude Code',
+    cursor: 'Cursor',
+    vscode: 'VS Code',
+    codex: 'Codex',
+    windsurf: 'Windsurf',
+    zed: 'Zed',
+  };
+  if (explicitSlug) {
+    return {
+      slug: explicitSlug,
+      label: defaultLabelByTool[explicitSlug] || explicitSlug,
+    };
+  }
+
+  const safeEnv = env || {};
+  if (safeEnv.OPENCODE_SESSION_ID || safeEnv.OPENCODE || safeEnv.OPENCODE_CONFIG_DIR) {
+    return { slug: 'opencode', label: 'OpenCode' };
+  }
+  if (safeEnv.CURSOR_TRACE_ID) {
+    return { slug: 'cursor', label: 'Cursor' };
+  }
+  if (safeEnv.CODEX_SANDBOX || safeEnv.CODEX_HOME) {
+    return { slug: 'codex', label: 'Codex' };
+  }
+  if (safeEnv.CLAUDECODE || safeEnv.CLAUDE_CODE_ENTRYPOINT) {
+    return { slug: 'claude-code', label: 'Claude Code' };
+  }
+  if (safeEnv.WINDSURF_PID || safeEnv.CODEIUM_EDITOR_APP_ROOT) {
+    return { slug: 'windsurf', label: 'Windsurf' };
+  }
+  if (safeEnv.TERM_PROGRAM === 'vscode') {
+    return { slug: 'vscode', label: 'VS Code' };
+  }
+  return { slug: '', label: 'Memoreal CLI' };
+}
+
 export function sanitizeClientName(rawName) {
   if (typeof rawName !== 'string') return '';
   return rawName
@@ -227,6 +267,7 @@ export function createConnectWizardController(options = {}) {
   let activeAbortController = null;
   const waitResolvers = new Set();
   let pollNow = null;
+  let pendingStartPromise = null;
 
   function notifyWaiters() {
     for (const resolver of waitResolvers) {
@@ -252,6 +293,7 @@ export function createConnectWizardController(options = {}) {
       activeAbortController = null;
     }
     pollNow = null;
+    pendingStartPromise = null;
     notifyWaiters();
   }
 
@@ -425,11 +467,12 @@ export function createConnectWizardController(options = {}) {
     const explicitTool = normalizeClientToolSlug(args.tool);
     const rawConnected = typeof getConnectedClientName === 'function' ? getConnectedClientName() : '';
     const connectedName = sanitizeClientName(rawConnected);
-    const envTool = (env?.OPENCODE_SESSION_ID || env?.OPENCODE || env?.OPENCODE_CONFIG_DIR) ? 'opencode' : env?.CURSOR_TRACE_ID ? 'cursor' : (env?.CODEX_SANDBOX || env?.CODEX_HOME) ? 'codex' : '';
+    const hostIde = detectCliHostIde(env);
+    const envTool = hostIde.slug;
     const toolSlug = explicitTool || normalizeClientToolSlug(args.client_name) || normalizeClientToolSlug(connectedName) || envTool;
     const defaultLabelByTool = { opencode: 'OpenCode', 'claude-code': 'Claude Code', cursor: 'Cursor', vscode: 'VS Code', codex: 'Codex', windsurf: 'Windsurf', zed: 'Zed' };
     const connectedMatchesExplicit = explicitTool && normalizeClientToolSlug(connectedName) === explicitTool;
-    const clientName = sanitizeClientName(args.client_name) || (explicitTool ? (connectedMatchesExplicit ? connectedName : defaultLabelByTool[explicitTool] || explicitTool) : (connectedName || defaultLabelByTool[toolSlug] || 'Memoreal MCP'));
+    const clientName = sanitizeClientName(args.client_name) || (explicitTool ? (connectedMatchesExplicit ? connectedName : defaultLabelByTool[explicitTool] || explicitTool) : (connectedName || defaultLabelByTool[toolSlug] || hostIde.label || 'Memoreal MCP'));
 
     const startPayload = {
       client_name: clientName,
@@ -633,8 +676,80 @@ export function createConnectWizardController(options = {}) {
     };
   }
 
+  async function ensurePendingConnect({ openBrowser = true } = {}) {
+    const localCheck =
+      isLocalOnly !== undefined
+        ? (typeof isLocalOnly === 'function' ? isLocalOnly() : Boolean(isLocalOnly))
+        : isLocalOnlyMode({ homeDir, env });
+    if (localCheck) {
+      return null;
+    }
+    const existingKey = resolveApiKey();
+    if (existingKey) {
+      return null;
+    }
+
+    if (
+      state.status === 'waiting_for_browser' &&
+      Date.now() < state.expiresAtMs &&
+      (state.verification_uri_complete || state.verification_uri)
+    ) {
+      return {
+        user_code: state.user_code,
+        verification_uri: state.verification_uri,
+        verification_uri_complete: state.verification_uri_complete,
+        reused: true,
+      };
+    }
+
+    if (pendingStartPromise) {
+      return pendingStartPromise;
+    }
+
+    pendingStartPromise = (async () => {
+      let timer = null;
+      try {
+        const timeoutMs = 3000;
+        const timeoutPromise = new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            const err = new Error('Device authorization start timed out');
+            err.name = 'TimeoutError';
+            reject(err);
+          }, timeoutMs);
+          timer.unref?.();
+        });
+
+        const startPromise = handleConnectAccount({
+          action: 'start',
+          open_browser: openBrowser,
+        });
+
+        const result = await Promise.race([startPromise, timeoutPromise]);
+        if (timer) clearTimeout(timer);
+
+        if (result && result.status === 'waiting_for_browser') {
+          return {
+            user_code: result.user_code,
+            verification_uri: result.verification_uri,
+            verification_uri_complete: result.verification_uri_complete,
+            reused: false,
+          };
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        if (timer) clearTimeout(timer);
+        pendingStartPromise = null;
+      }
+    })();
+
+    return pendingStartPromise;
+  }
+
   return {
     handleConnectAccount,
+    ensurePendingConnect,
     close,
   };
 }
@@ -828,7 +943,8 @@ export async function runCliSetupWizard(options = {}) {
   }
 
   const effectiveApiUrl = resolveEffectiveApiUrl(cliApiUrl, { homeDir, env });
-  const toolSlug = normalizeClientToolSlug(cliTool);
+  const detectedIde = detectCliHostIde(env, cliTool);
+  const toolSlug = normalizeClientToolSlug(cliTool) || detectedIde.slug;
 
   const isLocal =
     cliLocal === true ||
@@ -1034,7 +1150,7 @@ export async function runCliSetupWizard(options = {}) {
 
   // mode === 'browser'
   output.write(`\nConnecting to ${effectiveApiUrl}...\n`);
-  const clientName = 'Memoreal CLI';
+  const clientName = detectedIde.slug ? detectedIde.label : 'Memoreal CLI';
   const startRes = await fetchImpl(`${effectiveApiUrl}/v1/auth/device/start`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

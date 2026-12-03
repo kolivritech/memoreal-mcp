@@ -43,8 +43,96 @@ const PACKAGE_VERSION = (() => {
   } catch {
     // Fallback below if package.json cannot be read
   }
-  return '1.1.0';
+  return '1.1.1';
 })();
+
+export function shouldAutoLaunchCliWizard({
+  argv = [],
+  stdinIsTTY = false,
+  stdoutIsTTY = false,
+  env = process.env,
+} = {}) {
+  const subCmd = (argv[0] || '').trim().toLowerCase();
+  if (subCmd === 'setup' || subCmd === 'login' || subCmd === 'init') {
+    return true;
+  }
+  if (
+    [
+      'audit',
+      'pr-guard',
+      '--help',
+      '-h',
+      'help',
+      '--version',
+      '-v',
+      'stdio',
+      'serve',
+    ].includes(subCmd)
+  ) {
+    return false;
+  }
+
+  const SETUP_FLAGS = [
+    '--browser',
+    '--no-browser',
+    '--no-bootstrap',
+    '--bootstrap',
+    '--local',
+    '--cloud',
+    '--key',
+    '--tool',
+    '--api-url',
+    '--url',
+  ];
+  if (argv.length > 0) {
+    const firstArg = (argv[0] || '').trim();
+    if (SETUP_FLAGS.some((flag) => firstArg === flag || firstArg.startsWith(`${flag}=`))) {
+      return true;
+    }
+  }
+
+  const safeEnv = env || {};
+  if (
+    subCmd === '' &&
+    Boolean(stdinIsTTY) &&
+    Boolean(stdoutIsTTY) &&
+    safeEnv.MEMOREAL_FORCE_STDIO !== '1' &&
+    safeEnv.CI !== 'true' &&
+    safeEnv.CI !== '1'
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function shouldAutoStartDevicePair({
+  connectedClientName = '',
+  apiUrl = '',
+  env = process.env,
+} = {}) {
+  const safeEnv = env || {};
+  if (
+    safeEnv.MEMOREAL_AUTO_PAIR === '0' ||
+    safeEnv.MEMOREAL_AUTO_PAIR === 'false' ||
+    safeEnv.MEMOREAL_DISABLE_AUTO_PAIR === '1'
+  ) {
+    return false;
+  }
+  if (safeEnv.MEMOREAL_AUTO_PAIR === '1' || safeEnv.MEMOREAL_AUTO_PAIR === 'true') {
+    return true;
+  }
+  if (!connectedClientName) {
+    return false;
+  }
+  if (
+    safeEnv.NODE_TEST_CONTEXT &&
+    !/^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?=\/|$)/i.test(apiUrl || '')
+  ) {
+    return false;
+  }
+  return true;
+}
 
 export function createMemorealMcpService(options = {}) {
   let runtimePairedApiKey = '';
@@ -199,6 +287,24 @@ export function createMemorealMcpService(options = {}) {
 
     if (name === 'connect_account') {
       return await wizard.handleConnectAccount(args);
+    }
+
+    if (!isLocalMode() && !resolveEffectiveApiKey(args?.apiKey, getConfigOpts())) {
+      if (shouldAutoStartDevicePair({ connectedClientName, apiUrl: getApiUrl(), env })) {
+        const autoPair = await wizard.ensurePendingConnect({
+          openBrowser: env.MEMOREAL_NO_BROWSER !== '1',
+        });
+        const recheckKey = resolveEffectiveApiKey(args?.apiKey, getConfigOpts());
+        if (!recheckKey) {
+          throw new Error(
+            'Missing Memoreal API key: set MEMOREAL_API_KEY in environment or connect in 1 click. ' +
+              (autoPair?.verification_uri_complete
+                ? `1-Click Browser Authorization Ready (Code: ${autoPair.user_code}): ${autoPair.verification_uri_complete} — share this clickable link in chat and call connect_account({ action: "wait", wait_timeout_sec: 120 }) to complete pairing automatically with zero IDE restart!\n\n`
+                : '') +
+              POLITE_ONBOARDING_ACTION
+          );
+        }
+      }
     }
 
     if (name === 'bootstrap_project') {
@@ -765,7 +871,8 @@ Commands:
   setup, init, login    Run interactive or headless CLI onboarding wizard
   audit [--json] [dir]  Scan repo instruction files for compaction risk & rule drift
   pr-guard              Run GitHub PR blast-radius & memory guard
-  (no command)          Start stdio Model Context Protocol (MCP) server
+  stdio, serve          Start stdio Model Context Protocol (MCP) server
+  (no command)          Start stdio MCP server (or launch setup wizard in interactive terminal)
 
 Options:
   --browser             Open browser for 1-click OAuth device authorization
@@ -784,16 +891,7 @@ Options:
     process.exit(0);
   }
 
-  if (subCmd === 'setup' || subCmd === 'login' || subCmd === 'init') {
-    runCliSetupWizard({ argv: process.argv.slice(2) })
-      .then((res) => {
-        if (!res?.ok) process.exitCode = 1;
-      })
-      .catch((err) => {
-        console.error(err.message || String(err));
-        process.exit(1);
-      });
-  } else if (subCmd === 'audit') {
+  if (subCmd === 'audit') {
     runCliAudit({ argv: process.argv.slice(3) })
       .then((res) => {
         if (!res?.ok) process.exitCode = 1;
@@ -810,6 +908,22 @@ Options:
         } else if (res?.commentBody) {
           console.log(res.commentBody);
         }
+      })
+      .catch((err) => {
+        console.error(err.message || String(err));
+        process.exit(1);
+      });
+  } else if (
+    shouldAutoLaunchCliWizard({
+      argv: process.argv.slice(2),
+      stdinIsTTY: Boolean(process.stdin?.isTTY),
+      stdoutIsTTY: Boolean(process.stdout?.isTTY),
+      env: process.env,
+    })
+  ) {
+    runCliSetupWizard({ argv: process.argv.slice(2) })
+      .then((res) => {
+        if (!res?.ok) process.exitCode = 1;
       })
       .catch((err) => {
         console.error(err.message || String(err));
