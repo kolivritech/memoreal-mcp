@@ -44,7 +44,7 @@ Today: 2026-12-02
 ```json
 {
   "prdId": "011-local-loopback-and-connect-e2e",
-  "worktreePath": "/Users/stasarshanski/Projects/Kolivri/memoria-mcp/.worktrees/feat-local-loopback-and-connect-e2e",
+  "worktreePath": ".worktrees/feat-local-loopback-and-connect-e2e",
   "openQuestions": 0,
   "integrationVerifyCmd": "npm test",
   "workstreams": [

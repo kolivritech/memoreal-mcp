@@ -112,6 +112,26 @@ describe('@kolivri/memoreal-mcp stdio Cloud Connector suite', () => {
         }
 
         res.writeHead(200, { 'content-type': 'application/json' });
+        if (req.url && req.url.includes('/v1/auth/device/start')) {
+          const isFallback = parsed.client_name === 'FallbackClient';
+          res.end(
+            JSON.stringify({
+              device_code: 'mock_device_code_123',
+              user_code: isFallback ? 'AUTO-FALLBACK-CODE' : 'AUTO-PAIR-CODE',
+              verification_uri: 'https://memoreal.kolivri.com/device',
+              verification_uri_complete: isFallback
+                ? ''
+                : 'https://memoreal.kolivri.com/device?user_code=AUTO-PAIR-CODE',
+              expires_in: 300,
+              interval: 5,
+            })
+          );
+          return;
+        }
+        if (req.url && req.url.includes('/v1/auth/device/code')) {
+          res.end(JSON.stringify({ status: 'authorization_pending' }));
+          return;
+        }
         if (req.url && req.url.includes('/v1/memories/import')) {
           res.end(JSON.stringify({ success: true, id: 'mem_doc_1' }));
           return;
@@ -828,6 +848,49 @@ describe('@kolivri/memoreal-mcp stdio Cloud Connector suite', () => {
       assert.equal(resTool.arguments.namespace, 'rust-bootstrap-crate');
     } finally {
       fs.rmSync(tempRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('surfaces active auto-pair message with verification link when unauthenticated tool is called', async () => {
+    const { createMemorealMcpService } = await import('../src/server.mjs');
+    const svc = createMemorealMcpService({
+      clientName: 'Cursor',
+      apiUrl: mockCloudUrl,
+      env: { MEMOREAL_NO_BROWSER: '1', MEMOREAL_API_KEY: '' },
+    });
+    try {
+      await assert.rejects(
+        () => svc.callTool('encode_memory', { content: 'test unauthenticated' }),
+        (err) => {
+          assert.match(err.message, /1-Click Browser Authorization Already Started/);
+          assert.match(err.message, /\(do not call action: "start" again\)/);
+          assert.match(err.message, /AUTO-PAIR-CODE/);
+          assert.match(err.message, /https:\/\/memoreal\.kolivri\.com\/device\?user_code=AUTO-PAIR-CODE/);
+          assert.match(err.message, /device pairing is already active/);
+          assert.match(err.message, /call connect_account\(\{ action: "wait", wait_timeout_sec: 120 \}\) directly/);
+          return true;
+        }
+      );
+    } finally {
+      svc.close?.();
+    }
+
+    const fallbackSvc = createMemorealMcpService({
+      clientName: 'FallbackClient',
+      apiUrl: mockCloudUrl,
+      env: { MEMOREAL_NO_BROWSER: '1', MEMOREAL_API_KEY: '' },
+    });
+    try {
+      await assert.rejects(
+        () => fallbackSvc.callTool('encode_memory', { content: 'test fallback uri' }),
+        (err) => {
+          assert.match(err.message, /1-Click Browser Authorization Already Started \(Code: AUTO-FALLBACK-CODE\): https:\/\/memoreal\.kolivri\.com\/device/);
+          assert.match(err.message, /\(do not call action: "start" again\)/);
+          return true;
+        }
+      );
+    } finally {
+      fallbackSvc.close?.();
     }
   });
 });
