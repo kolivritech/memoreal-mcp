@@ -411,12 +411,16 @@ if [ -f "$SCRIPT_DIR/bin/memoreal-hook.mjs" ]; then
   cp "$SCRIPT_DIR/bin/memoreal-hook.mjs" "$BIN_DIR/memoreal-hook.mjs"
   chmod +x "$BIN_DIR/memoreal-hook.mjs" 2>/dev/null || true
 fi
+if [ -f "$SCRIPT_DIR/bin/memoreal-connect-helper.mjs" ]; then
+  cp "$SCRIPT_DIR/bin/memoreal-connect-helper.mjs" "$BIN_DIR/memoreal-connect-helper.mjs"
+  chmod +x "$BIN_DIR/memoreal-connect-helper.mjs" 2>/dev/null || true
+fi
 
 # Also maintain $MEMORIA_DIR/bin if separate directory
 if [ ! -L "$MEMORIA_DIR" ] && [ "$MEMORIA_DIR/bin" != "$BIN_DIR" ]; then
   mkdir -p "$MEMORIA_DIR/bin"
   chmod 700 "$MEMORIA_DIR/bin" 2>/dev/null || true
-  for f in memoreal-ns memoria-ns memoreal-ns.mjs memoreal-ns.cmd memoreal-hook.mjs; do
+  for f in memoreal-ns memoria-ns memoreal-ns.mjs memoreal-ns.cmd memoreal-hook.mjs memoreal-connect-helper.mjs; do
     if [ -f "$SCRIPT_DIR/bin/$f" ]; then
       cp "$SCRIPT_DIR/bin/$f" "$MEMORIA_DIR/bin/$f"
       if [ "${f%.cmd}" = "$f" ]; then
@@ -430,6 +434,10 @@ mkdir -p "$OPENCODE_DIR/bin"
 if [ -f "$SCRIPT_DIR/bin/memoreal-ns.mjs" ]; then
   cp "$SCRIPT_DIR/bin/memoreal-ns.mjs" "$OPENCODE_DIR/bin/memoreal-ns.mjs"
   chmod +x "$OPENCODE_DIR/bin/memoreal-ns.mjs" 2>/dev/null || true
+fi
+if [ -f "$SCRIPT_DIR/bin/memoreal-connect-helper.mjs" ]; then
+  cp "$SCRIPT_DIR/bin/memoreal-connect-helper.mjs" "$OPENCODE_DIR/bin/memoreal-connect-helper.mjs"
+  chmod +x "$OPENCODE_DIR/bin/memoreal-connect-helper.mjs" 2>/dev/null || true
 fi
 
 # --- Register MCP server (HTTP transport, shared across all Claude Code sessions) ---

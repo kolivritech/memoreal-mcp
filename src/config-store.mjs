@@ -1260,12 +1260,16 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
     }
   }
 
-  // 1. Install <homeDir>/.memoreal/bin/ {memoreal-ns, memoreal-ns.mjs, memoreal-ns.cmd, memoreal-hook.mjs} (0o755) with .bak backup
-  const binScripts = ['memoreal-ns', 'memoreal-ns.mjs', 'memoreal-ns.cmd', 'memoreal-hook.mjs'];
+  // 1. Install <homeDir>/.memoreal/bin/ {memoreal-ns, memoreal-ns.mjs, memoreal-ns.cmd, memoreal-hook.mjs, memoreal-connect-helper.mjs} (0o755) with .bak backup
+  const binScripts = ['memoreal-ns', 'memoreal-ns.mjs', 'memoreal-ns.cmd', 'memoreal-hook.mjs', 'memoreal-connect-helper.mjs'];
   for (const scriptName of binScripts) {
     const binSource = path.join(PACKAGE_ROOT, 'bin', scriptName);
     const binTarget = path.join(resolvedHome, '.memoreal', 'bin', scriptName);
     copyFileWithBak(binSource, binTarget, 0o755);
+    const memoriaBinTarget = path.join(resolvedHome, '.memoria', 'bin', scriptName);
+    if (fs.existsSync(path.dirname(memoriaBinTarget))) {
+      copyFileWithBak(binSource, memoriaBinTarget, 0o755);
+    }
   }
 
   // 2. OpenCode: xdgConfig/opencode (+ legacy ~/.config/opencode and win32 appData/opencode)
@@ -1294,6 +1298,10 @@ export function provisionMemorealAgentAssets({ homeDir, projectDir, env, preferr
       const opencodeBinSrc = path.join(PACKAGE_ROOT, 'bin', 'memoreal-ns.mjs');
       const opencodeBinDest = path.join(opDir, 'bin', 'memoreal-ns.mjs');
       copyFileWithBak(opencodeBinSrc, opencodeBinDest, 0o755);
+
+      const opencodeConnectSrc = path.join(PACKAGE_ROOT, 'bin', 'memoreal-connect-helper.mjs');
+      const opencodeConnectDest = path.join(opDir, 'bin', 'memoreal-connect-helper.mjs');
+      copyFileWithBak(opencodeConnectSrc, opencodeConnectDest, 0o755);
 
       const skillsSrc = path.join(PACKAGE_ROOT, 'skills');
       const opencodeSkillsDest = path.join(opDir, 'skills');

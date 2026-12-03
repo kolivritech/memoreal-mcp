@@ -117,10 +117,11 @@ describe('install.sh Script Verification', () => {
     );
   });
 
-  it('copies memoreal-ns.mjs, memoreal-ns.cmd, and memoreal-hook.mjs when present', () => {
+  it('copies memoreal-ns.mjs, memoreal-ns.cmd, memoreal-hook.mjs, and memoreal-connect-helper.mjs when present', () => {
     assert.ok(installShContent.includes('cp "$SCRIPT_DIR/bin/memoreal-ns.mjs" "$BIN_DIR/memoreal-ns.mjs"'));
     assert.ok(installShContent.includes('cp "$SCRIPT_DIR/bin/memoreal-ns.cmd" "$BIN_DIR/memoreal-ns.cmd"'));
     assert.ok(installShContent.includes('cp "$SCRIPT_DIR/bin/memoreal-hook.mjs" "$BIN_DIR/memoreal-hook.mjs"'));
+    assert.ok(installShContent.includes('cp "$SCRIPT_DIR/bin/memoreal-connect-helper.mjs" "$BIN_DIR/memoreal-connect-helper.mjs"'));
   });
 });
 
@@ -361,9 +362,19 @@ describe('install.sh Execution & Security Isolation', () => {
       assert.ok(fs.existsSync(path.join(binDir, 'memoreal-ns.mjs')));
       assert.ok(fs.existsSync(path.join(binDir, 'memoreal-ns.cmd')));
       assert.ok(fs.existsSync(path.join(binDir, 'memoreal-hook.mjs')));
+      assert.ok(fs.existsSync(path.join(binDir, 'memoreal-connect-helper.mjs')));
 
       const opencodeBin = path.join(tmpXdg, 'opencode', 'bin', 'memoreal-ns.mjs');
       assert.ok(fs.existsSync(opencodeBin), 'Must co-install opencode/bin/memoreal-ns.mjs');
+      const opencodeConnectHelper = path.join(tmpXdg, 'opencode', 'bin', 'memoreal-connect-helper.mjs');
+      assert.ok(fs.existsSync(opencodeConnectHelper), 'Must co-install opencode/bin/memoreal-connect-helper.mjs');
+
+      if (process.platform !== 'win32') {
+        const binHelperStat = fs.statSync(path.join(binDir, 'memoreal-connect-helper.mjs'));
+        assert.ok((binHelperStat.mode & 0o100) !== 0, 'memoreal-connect-helper.mjs must be executable');
+        const opencodeHelperStat = fs.statSync(opencodeConnectHelper);
+        assert.ok((opencodeHelperStat.mode & 0o100) !== 0, 'opencode memoreal-connect-helper.mjs must be executable');
+      }
 
       const pluginsDir = path.join(tmpXdg, 'opencode', 'plugins');
       assert.ok(fs.existsSync(path.join(pluginsDir, 'memoreal-hooks.js')));
@@ -1106,5 +1117,62 @@ describe('Repository Security & Supply-Chain Hardening', () => {
     assert.match(content, /uses:\s*actions\/checkout@11d5960a326750d5838078e36cf38b85af677262/);
     assert.match(content, /uses:\s*actions\/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020/);
     assert.match(content, /permissions:\s*\n\s*contents:\s*read/);
+  });
+});
+
+describe('memoreal-connect-helper and Connect Skills Verification', () => {
+  it('skills/memoreal-connect/SKILL.md and skills/memoria-connect/SKILL.md document action: "wait" and memoreal-connect-helper.mjs without hardcoding claude-code', () => {
+    const memorealSkillPath = path.join(REPO_ROOT, 'skills', 'memoreal-connect', 'SKILL.md');
+    const memoriaSkillPath = path.join(REPO_ROOT, 'skills', 'memoria-connect', 'SKILL.md');
+
+    for (const skillPath of [memorealSkillPath, memoriaSkillPath]) {
+      assert.ok(fs.existsSync(skillPath), `${skillPath} must exist`);
+      const content = fs.readFileSync(skillPath, 'utf8');
+
+      // Verifies action: "wait"
+      assert.match(content, /action["']?\s*:\s*["']wait["']/);
+      assert.match(content, /wait_timeout_sec/);
+
+      // Verifies memoreal-connect-helper.mjs
+      assert.match(content, /memoreal-connect-helper\.mjs/);
+
+      // Verifies IDE auto-detection without hardcoding claude-code as sole IDE
+      assert.match(content, /opencode/i);
+      assert.match(content, /cursor/i);
+      assert.match(content, /claude-code/i);
+      assert.match(content, /Never hardcode.*claude-code.*when running in OpenCode/i);
+      assert.ok(!content.includes('\'{"client_name":"Claude Code","tool":"claude-code"}\''), 'Must not hardcode claude-code in device start payload');
+      assert.match(content, /OPENCODE_SESSION_ID/, 'Must check OPENCODE_SESSION_ID in bash fallback');
+    }
+  });
+
+  it('provisionMemorealAgentAssets provisions memoreal-connect-helper.mjs to ~/.memoreal/bin and opencode/bin', async () => {
+    const { provisionMemorealAgentAssets } = await import('../src/config-store.mjs');
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'memoreal-provision-helper-'));
+    const tmpXdg = path.join(tmpHome, 'xdg');
+    try {
+      const res = provisionMemorealAgentAssets({
+        homeDir: tmpHome,
+        env: { XDG_CONFIG_HOME: tmpXdg },
+        preferredTool: 'opencode',
+      });
+      assert.ok(Array.isArray(res.provisioned));
+      assert.ok(res.provisioned.length > 0);
+
+      const memorealHelper = path.join(tmpHome, '.memoreal', 'bin', 'memoreal-connect-helper.mjs');
+      assert.ok(fs.existsSync(memorealHelper), 'Must provision ~/.memoreal/bin/memoreal-connect-helper.mjs');
+
+      const opencodeHelper = path.join(tmpXdg, 'opencode', 'bin', 'memoreal-connect-helper.mjs');
+      assert.ok(fs.existsSync(opencodeHelper), 'Must provision opencode/bin/memoreal-connect-helper.mjs');
+
+      if (process.platform !== 'win32') {
+        const statMemoreal = fs.statSync(memorealHelper);
+        assert.ok((statMemoreal.mode & 0o100) !== 0, 'memoreal-connect-helper.mjs must be executable');
+        const statOpencode = fs.statSync(opencodeHelper);
+        assert.ok((statOpencode.mode & 0o100) !== 0, 'opencode memoreal-connect-helper.mjs must be executable');
+      }
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
   });
 });

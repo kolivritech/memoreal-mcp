@@ -20,6 +20,10 @@ import {
   bootstrapProjectContext,
   hasProjectMarkers,
 } from '../src/bootstrap.mjs';
+import {
+  detectHostIde,
+  runConnectHelper,
+} from '../bin/memoreal-connect-helper.mjs';
 
 describe('wizard-unit', () => {
   let tmpHome;
@@ -541,7 +545,7 @@ describe('wizard-unit', () => {
       assert.equal(startRes.verification_uri_complete, 'https://memoreal.kolivri.com/connect?code=ABCD-9999');
       assert.equal(startRes.browser_opened, true);
       assert.equal(browserLaunched, true);
-      assert.match(startRes.message, /Step 2/);
+      assert.match(startRes.message, /I clicked Authorize — Verify/);
 
       // Verify immediate status check before polling completes
       const status1 = await controller.handleConnectAccount({ action: 'status' });
@@ -1748,6 +1752,848 @@ describe('wizard-unit', () => {
       // Case-insensitivity check: root CLAUDE.md is imported exactly once (never duplicated as claude.md)
       const rootClaudeImports = res.docsImported.filter((d) => d.toLowerCase() === 'claude.md');
       assert.equal(rootClaudeImports.length, 1, 'Root CLAUDE.md must be imported exactly once without case-insensitive duplicates');
+    });
+  });
+
+  describe('connect_account tool & wait support', () => {
+    it('sends tool: "opencode" and client_name: "OpenCode" when tool: "opencode" is passed', async () => {
+      let capturedPayload = null;
+
+      const mockFetch = async (url, opts) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          capturedPayload = JSON.parse(opts.body);
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dev_code_tool_test',
+              user_code: 'TOOL-1234',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=TOOL-1234',
+              expires_in: 300,
+              interval: 0.05,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          return { ok: true, status: 200, json: async () => ({ status: 'pending' }) };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const controller = createConnectWizardController({
+        getApiUrl: () => 'https://mock.memoria.kolivri.com',
+        getExistingApiKey: () => '',
+        fetchImpl: mockFetch,
+        homeDir: tmpHome,
+        env: { MEMOREAL_HOME: tmpHome },
+      });
+
+      const res = await controller.handleConnectAccount({
+        action: 'start',
+        tool: 'opencode',
+        open_browser: false,
+      });
+
+      assert.equal(res.status, 'waiting_for_browser');
+      assert.ok(capturedPayload);
+      assert.equal(capturedPayload.tool, 'opencode');
+      assert.equal(capturedPayload.client_name, 'OpenCode');
+
+      controller.close();
+    });
+
+    it('resolves immediately upon poll approval when action: "wait" is called', async () => {
+      let pollCount = 0;
+
+      const mockFetch = async (url) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dev_code_wait_test',
+              user_code: 'WAIT-5678',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=WAIT-5678',
+              expires_in: 300,
+              interval: 0.05,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          pollCount++;
+          if (pollCount === 1) {
+            return { ok: true, status: 200, json: async () => ({ status: 'pending' }) };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: 'approved',
+              api_key: 'mem_dev_wait_approved_key_999',
+              workspace: 'wait-team',
+            }),
+          };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const controller = createConnectWizardController({
+        getApiUrl: () => 'https://mock.memoria.kolivri.com',
+        getExistingApiKey: () => '',
+        fetchImpl: mockFetch,
+        homeDir: tmpHome,
+        env: { MEMOREAL_HOME: tmpHome },
+      });
+
+      await controller.handleConnectAccount({
+        action: 'start',
+        tool: 'opencode',
+        open_browser: false,
+      });
+
+      const startTime = Date.now();
+      const waitRes = await controller.handleConnectAccount({
+        action: 'wait',
+        wait_timeout_sec: 5,
+      });
+      const elapsed = Date.now() - startTime;
+
+      assert.equal(waitRes.status, 'connected');
+      assert.equal(waitRes.workspace, 'wait-team');
+      assert.equal('api_key' in waitRes, false, 'Never expose api_key in wait response');
+      assert.ok(elapsed < 2000, `Wait must resolve quickly on approval, elapsed: ${elapsed}ms`);
+
+      controller.close();
+    });
+
+    it('connect_account({ action: "start" }) falls back to env.OPENCODE_SESSION_ID', async () => {
+      let capturedPayload = null;
+      const mockFetch = async (url, opts) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          capturedPayload = JSON.parse(opts.body);
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dev_code_env_test',
+              user_code: 'ENV-1234',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=ENV-1234',
+              expires_in: 300,
+              interval: 0.05,
+            }),
+          };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const controller = createConnectWizardController({
+        getApiUrl: () => 'https://mock.memoria.kolivri.com',
+        getExistingApiKey: () => '',
+        fetchImpl: mockFetch,
+        homeDir: tmpHome,
+        env: { MEMOREAL_HOME: tmpHome, OPENCODE_SESSION_ID: 'ses_open_code_123' },
+      });
+
+      const res = await controller.handleConnectAccount({
+        action: 'start',
+        open_browser: false,
+      });
+
+      assert.equal(res.status, 'waiting_for_browser');
+      assert.ok(capturedPayload);
+      assert.equal(capturedPayload.tool, 'opencode');
+      assert.equal(capturedPayload.client_name, 'OpenCode');
+      controller.close();
+    });
+
+    it('connect_account({ action: "wait" }) handles timeout returning waiting_for_browser', async () => {
+      const mockFetch = async (url) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dc_timeout',
+              user_code: 'TIME-0001',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=TIME-0001',
+              expires_in: 300,
+              interval: 10,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          return { ok: true, status: 200, json: async () => ({ status: 'pending' }) };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const controller = createConnectWizardController({
+        getApiUrl: () => 'https://mock.memoria.kolivri.com',
+        getExistingApiKey: () => '',
+        fetchImpl: mockFetch,
+        homeDir: tmpHome,
+        env: { MEMOREAL_HOME: tmpHome },
+      });
+
+      await controller.handleConnectAccount({ action: 'start', open_browser: false });
+      const waitRes = await controller.handleConnectAccount({ action: 'wait', wait_timeout_sec: 0.2 });
+      assert.equal(waitRes.status, 'waiting_for_browser');
+      controller.close();
+    });
+
+    it('connect_account({ action: "wait" }) handles denied status immediately', async () => {
+      const mockFetch = async (url) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dc_denied',
+              user_code: 'DENY-0001',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=DENY-0001',
+              expires_in: 300,
+              interval: 0.05,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          return { ok: true, status: 200, json: async () => ({ status: 'denied' }) };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const controller = createConnectWizardController({
+        getApiUrl: () => 'https://mock.memoria.kolivri.com',
+        getExistingApiKey: () => '',
+        fetchImpl: mockFetch,
+        homeDir: tmpHome,
+        env: { MEMOREAL_HOME: tmpHome },
+      });
+
+      await controller.handleConnectAccount({ action: 'start', open_browser: false });
+      const waitRes = await controller.handleConnectAccount({ action: 'wait', wait_timeout_sec: 5 });
+      assert.equal(waitRes.status, 'denied');
+      controller.close();
+    });
+
+    it('connect_account({ action: "wait" }) handles expired status immediately', async () => {
+      const mockFetch = async (url) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dc_expired',
+              user_code: 'EXPR-0001',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=EXPR-0001',
+              expires_in: 300,
+              interval: 0.05,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          return { ok: true, status: 200, json: async () => ({ status: 'expired' }) };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const controller = createConnectWizardController({
+        getApiUrl: () => 'https://mock.memoria.kolivri.com',
+        getExistingApiKey: () => '',
+        fetchImpl: mockFetch,
+        homeDir: tmpHome,
+        env: { MEMOREAL_HOME: tmpHome },
+      });
+
+      await controller.handleConnectAccount({ action: 'start', open_browser: false });
+      const waitRes = await controller.handleConnectAccount({ action: 'wait', wait_timeout_sec: 5 });
+      assert.equal(waitRes.status, 'expired');
+      controller.close();
+    });
+
+    it('connect_account({ action: "wait" }) resolves cleanly when close() is called', async () => {
+      const mockFetch = async (url) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dc_close',
+              user_code: 'CLOS-0001',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=CLOS-0001',
+              expires_in: 300,
+              interval: 10,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          return { ok: true, status: 200, json: async () => ({ status: 'pending' }) };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const controller = createConnectWizardController({
+        getApiUrl: () => 'https://mock.memoria.kolivri.com',
+        getExistingApiKey: () => '',
+        fetchImpl: mockFetch,
+        homeDir: tmpHome,
+        env: { MEMOREAL_HOME: tmpHome },
+      });
+
+      await controller.handleConnectAccount({ action: 'start', open_browser: false });
+      const waitPromise = controller.handleConnectAccount({ action: 'wait', wait_timeout_sec: 30 });
+      setTimeout(() => controller.close(), 50);
+      const waitRes = await waitPromise;
+      assert.ok(waitRes);
+    });
+  });
+
+  describe('detectHostIde', () => {
+    it('checks explicitTool first, then environment variables in precedence order', () => {
+      // 1. explicitTool
+      assert.deepEqual(detectHostIde({}, 'opencode'), { tool: 'opencode', clientName: 'OpenCode' });
+      assert.deepEqual(detectHostIde({ CURSOR_TRACE_ID: '1' }, 'vscode'), { tool: 'vscode', clientName: 'VS Code' });
+
+      // 2. OPENCODE_SESSION_ID
+      assert.deepEqual(detectHostIde({ OPENCODE_SESSION_ID: 'ses_123' }), { tool: 'opencode', clientName: 'OpenCode' });
+      assert.deepEqual(detectHostIde({ OPENCODE: '1' }), { tool: 'opencode', clientName: 'OpenCode' });
+      assert.deepEqual(detectHostIde({ OPENCODE_CONFIG_DIR: '/path' }), { tool: 'opencode', clientName: 'OpenCode' });
+
+      // 3. CURSOR_TRACE_ID
+      assert.deepEqual(detectHostIde({ CURSOR_TRACE_ID: 'tr_456' }), { tool: 'cursor', clientName: 'Cursor' });
+
+      // 4. CODEX_SANDBOX or CODEX_HOME
+      assert.deepEqual(detectHostIde({ CODEX_SANDBOX: '1' }), { tool: 'codex', clientName: 'Codex' });
+      assert.deepEqual(detectHostIde({ CODEX_HOME: '/codex' }), { tool: 'codex', clientName: 'Codex' });
+
+      // 5. Default
+      assert.deepEqual(detectHostIde({}), { tool: 'claude-code', clientName: 'Claude Code' });
+    });
+  });
+
+  describe('runConnectHelper', () => {
+    it('start and wait auto-detects OPENCODE_SESSION_ID, updates opencode.json (preserving local memoria), writes 0600 config.env, and emits zero secrets', async () => {
+      const configDir = path.join(tmpHome, '.config', 'opencode');
+      fs.mkdirSync(configDir, { recursive: true });
+      const opencodeJsonPath = path.join(configDir, 'opencode.json');
+      fs.writeFileSync(
+        opencodeJsonPath,
+        JSON.stringify(
+          {
+            $schema: 'https://opencode.ai/config.json',
+            mcp: {
+              memoria: {
+                type: 'remote',
+                url: 'http://127.0.0.1:3000/v1/mcp',
+              },
+            },
+          },
+          null,
+          2
+        ) + '\n'
+      );
+
+      const mockFetch = async (url, opts) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          const body = JSON.parse(opts.body);
+          assert.equal(body.tool, 'opencode');
+          assert.equal(body.client_name, 'OpenCode');
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dc_helper_secret_test',
+              user_code: 'HELP-9999',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=HELP-9999',
+              expires_in: 300,
+              interval: 0.05,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: 'approved',
+              api_key: 'mem_dev_helper_secret_val_123',
+              workspace: 'helper-ws',
+            }),
+          };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const env = {
+        OPENCODE_SESSION_ID: 'ses_auto_detect_99',
+        XDG_CONFIG_HOME: path.join(tmpHome, '.config'),
+      };
+
+      // 1. Run start
+      const startRes = await runConnectHelper(['start'], {
+        homeDir: tmpHome,
+        env,
+        fetchImpl: mockFetch,
+        openBrowser: false,
+      });
+
+      assert.equal(startRes.status, 'waiting_for_browser');
+      assert.equal(startRes.tool, 'opencode');
+      assert.equal(startRes.client_name, 'OpenCode');
+      assert.equal(startRes.user_code, 'HELP-9999');
+      assert.equal('device_code' in startRes, false, 'Never expose device_code in return value');
+      assert.equal('api_key' in startRes, false, 'Never expose api_key in return value');
+
+      // Verify .device_auth.json has 0600 mode
+      const authPath = path.join(tmpHome, '.memoreal', '.device_auth.json');
+      assert.ok(fs.existsSync(authPath));
+      const authStat = fs.statSync(authPath);
+      assert.equal(authStat.mode & 0o777, 0o600);
+
+      // 2. Run wait
+      const waitRes = await runConnectHelper(['wait', '--timeout', '5'], {
+        homeDir: tmpHome,
+        env,
+        fetchImpl: mockFetch,
+        pollIntervalMs: 25,
+      });
+
+      assert.equal(waitRes.status, 'connected');
+      assert.equal(waitRes.tool, 'opencode');
+      assert.equal(waitRes.workspace, 'helper-ws');
+      assert.equal(waitRes.opencode_configured, true);
+      assert.equal('api_key' in waitRes, false, 'Never expose api_key in wait result');
+
+      // Verify .device_auth.json was cleaned up
+      assert.equal(fs.existsSync(authPath), false, 'Auth file must be deleted upon approval');
+
+      // Verify 0600 config.env in .memoreal and .memoria
+      const memorealEnv = path.join(tmpHome, '.memoreal', 'config.env');
+      assert.ok(fs.existsSync(memorealEnv));
+      assert.equal(fs.statSync(memorealEnv).mode & 0o777, 0o600);
+      const memorealContent = fs.readFileSync(memorealEnv, 'utf8');
+      assert.match(memorealContent, /MEMOREAL_API_KEY="mem_dev_helper_secret_val_123"/);
+
+      const memoriaEnv = path.join(tmpHome, '.memoria', 'config.env');
+      assert.ok(fs.existsSync(memoriaEnv));
+      assert.equal(fs.statSync(memoriaEnv).mode & 0o777, 0o600);
+
+      // Verify opencode.json was updated with remote memoreal while preserving local memoria
+      const updatedOpencode = JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf8'));
+      assert.ok(updatedOpencode.mcp.memoreal);
+      assert.equal(updatedOpencode.mcp.memoreal.type, 'remote');
+      assert.equal(
+        updatedOpencode.mcp.memoreal.headers.Authorization,
+        'Bearer mem_dev_helper_secret_val_123'
+      );
+      assert.ok(updatedOpencode.mcp.memoria);
+      assert.equal(updatedOpencode.mcp.memoria.type, 'remote');
+      assert.equal(updatedOpencode.mcp.memoria.url, 'http://127.0.0.1:3000/v1/mcp');
+    });
+
+    it('malformed opencode.json is NOT overwritten by standalone runConnectHelper wait', async () => {
+      const configDir = path.join(tmpHome, '.config', 'opencode');
+      fs.mkdirSync(configDir, { recursive: true });
+      const opencodeJsonPath = path.join(configDir, 'opencode.json');
+      const brokenContent = '{ broken json without closing brace';
+      fs.writeFileSync(opencodeJsonPath, brokenContent);
+
+      const mockFetch = async (url) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dc_malformed_test',
+              user_code: 'MALF-1234',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=MALF-1234',
+              expires_in: 300,
+              interval: 0.05,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: 'approved',
+              api_key: 'mem_dev_malformed_test_key',
+              workspace: 'test-org',
+            }),
+          };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const env = {
+        OPENCODE_SESSION_ID: 'ses_1',
+        XDG_CONFIG_HOME: path.join(tmpHome, '.config'),
+      };
+
+      await runConnectHelper(['start'], {
+        homeDir: tmpHome,
+        env,
+        fetchImpl: mockFetch,
+        openBrowser: false,
+      });
+
+      const waitRes = await runConnectHelper(['wait', '--timeout', '5'], {
+        homeDir: tmpHome,
+        env,
+        fetchImpl: mockFetch,
+        pollIntervalMs: 20,
+        forceStandaloneFallback: true,
+      });
+
+      assert.equal(waitRes.status, 'connected');
+      assert.equal(waitRes.opencode_configured, false);
+      assert.equal(fs.readFileSync(opencodeJsonPath, 'utf8'), brokenContent);
+    });
+
+    it('standalone runConnectHelper creates opencode.json.bak and config.env.bak (0o600) and preserves type: "local" mcp.memoreal', async () => {
+      const configDir = path.join(tmpHome, '.config', 'opencode');
+      fs.mkdirSync(configDir, { recursive: true });
+      const opencodeJsonPath = path.join(configDir, 'opencode.json');
+      const initialOpencode = {
+        $schema: 'https://opencode.ai/config.json',
+        mcp: {
+          memoreal: {
+            type: 'local',
+            command: ['node', 'dist/index.js'],
+            environment: {
+              OLD_VAR: 'preserved',
+            },
+          },
+        },
+      };
+      fs.writeFileSync(opencodeJsonPath, JSON.stringify(initialOpencode, null, 2) + '\n', { mode: 0o600 });
+
+      const memorealDir = path.join(tmpHome, '.memoreal');
+      fs.mkdirSync(memorealDir, { recursive: true });
+      const existingEnvPath = path.join(memorealDir, 'config.env');
+      fs.writeFileSync(existingEnvPath, 'OLD_ENV=1\n', { mode: 0o600 });
+
+      const mockFetch = async (url) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dc_backup_test',
+              user_code: 'BACK-1234',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=BACK-1234',
+              expires_in: 300,
+              interval: 0.05,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: 'approved',
+              api_key: 'mem_dev_local_preserved_key',
+              workspace: 'backup-org',
+            }),
+          };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const env = {
+        OPENCODE_SESSION_ID: 'ses_backup',
+        XDG_CONFIG_HOME: path.join(tmpHome, '.config'),
+      };
+
+      await runConnectHelper(['start'], {
+        homeDir: tmpHome,
+        env,
+        fetchImpl: mockFetch,
+        openBrowser: false,
+      });
+
+      const waitRes = await runConnectHelper(['wait', '--timeout', '5'], {
+        homeDir: tmpHome,
+        env,
+        fetchImpl: mockFetch,
+        pollIntervalMs: 20,
+        forceStandaloneFallback: true,
+      });
+
+      assert.equal(waitRes.status, 'connected');
+
+      const opencodeBakPath = `${opencodeJsonPath}.bak`;
+      assert.ok(fs.existsSync(opencodeBakPath), 'opencode.json.bak must exist');
+      assert.equal(fs.statSync(opencodeBakPath).mode & 0o777, 0o600);
+
+      const envBakPath = `${existingEnvPath}.bak`;
+      assert.ok(fs.existsSync(envBakPath), 'config.env.bak must exist');
+      assert.equal(fs.statSync(envBakPath).mode & 0o777, 0o600);
+      assert.equal(fs.readFileSync(envBakPath, 'utf8'), 'OLD_ENV=1\n');
+
+      const updatedOpencode = JSON.parse(fs.readFileSync(opencodeJsonPath, 'utf8'));
+      assert.equal(updatedOpencode.mcp.memoreal.type, 'local');
+      assert.equal(updatedOpencode.mcp.memoreal.environment.OLD_VAR, 'preserved');
+      assert.equal(updatedOpencode.mcp.memoreal.environment.MEMOREAL_API_KEY, 'mem_dev_local_preserved_key');
+      assert.equal(updatedOpencode.mcp.memoreal.environment.MEMORIA_API_KEY, 'mem_dev_local_preserved_key');
+    });
+
+    it('runConnectHelper start rejects javascript: and file: URLs, uses rundll32 on win32, and survives spawnImpl error', async () => {
+      const mockFetchBadUrl = async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          device_code: 'dc_bad_url',
+          user_code: 'BAD-1234',
+          verification_uri: 'javascript:alert(1)',
+          verification_uri_complete: 'javascript:alert(1)',
+          expires_in: 300,
+          interval: 2,
+        }),
+      });
+
+      await assert.rejects(
+        runConnectHelper(['start'], {
+          homeDir: tmpHome,
+          fetchImpl: mockFetchBadUrl,
+          openBrowser: false,
+        }),
+        /unsafe or missing verification_uri/
+      );
+
+      const mockFetchFileUrl = async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          device_code: 'dc_file_url',
+          user_code: 'FILE-1234',
+          verification_uri: 'file:///etc/passwd',
+          verification_uri_complete: 'file:///etc/passwd',
+          expires_in: 300,
+          interval: 2,
+        }),
+      });
+
+      await assert.rejects(
+        runConnectHelper(['start'], {
+          homeDir: tmpHome,
+          fetchImpl: mockFetchFileUrl,
+          openBrowser: false,
+        }),
+        /unsafe or missing verification_uri/
+      );
+
+      const mockFetchBadCompleteUrl = async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          device_code: 'dc_bad_complete',
+          user_code: 'BAD-5678',
+          verification_uri: 'https://memoreal.kolivri.com/connect',
+          verification_uri_complete: 'javascript:alert(1)',
+          expires_in: 300,
+          interval: 2,
+        }),
+      });
+
+      await assert.rejects(
+        runConnectHelper(['start'], {
+          homeDir: tmpHome,
+          fetchImpl: mockFetchBadCompleteUrl,
+          openBrowser: false,
+        }),
+        /unsafe or missing verification_uri/
+      );
+
+      let spawnedCmd = null;
+      let spawnedArgs = null;
+      const mockSpawnWin = (cmd, args) => {
+        spawnedCmd = cmd;
+        spawnedArgs = args;
+        return { unref() {}, on() {} };
+      };
+
+      const mockFetchGood = async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          device_code: 'dc_win_good',
+          user_code: 'WIN-1234',
+          verification_uri: 'https://memoreal.kolivri.com/connect',
+          verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=WIN-1234',
+          expires_in: 300,
+          interval: 2,
+        }),
+      });
+
+      const winRes = await runConnectHelper(['start'], {
+        homeDir: tmpHome,
+        fetchImpl: mockFetchGood,
+        openBrowser: true,
+        platform: 'win32',
+        spawnImpl: mockSpawnWin,
+      });
+
+      assert.equal(winRes.status, 'waiting_for_browser');
+      assert.equal(spawnedCmd, 'rundll32');
+      assert.deepEqual(spawnedArgs, ['url.dll,FileProtocolHandler', 'https://memoreal.kolivri.com/connect?code=WIN-1234']);
+
+      const mockSpawnError = () => ({
+        unref() {},
+        on(evt, handler) {
+          if (evt === 'error') {
+            setImmediate(() => handler(new Error('spawn xdg-open ENOENT')));
+          }
+        },
+      });
+
+      const dockerRes = await runConnectHelper(['start'], {
+        homeDir: tmpHome,
+        fetchImpl: mockFetchGood,
+        openBrowser: true,
+        platform: 'linux',
+        spawnImpl: mockSpawnError,
+      });
+      assert.equal(dockerRes.status, 'waiting_for_browser');
+      assert.equal(dockerRes.browser_opened, true);
+    });
+
+    it('runConnectHelper wait rejects placeholder/newline api_key, strips secret workspace properties, and status ignores commented keys', async () => {
+      const mockFetchPlaceholder = async (url) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dc_placeholder',
+              user_code: 'PLCH-1234',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=PLCH-1234',
+              expires_in: 300,
+              interval: 0.05,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: 'approved',
+              api_key: 'mem_dev_your_key_here',
+            }),
+          };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      await runConnectHelper(['start'], {
+        homeDir: tmpHome,
+        fetchImpl: mockFetchPlaceholder,
+        openBrowser: false,
+      });
+
+      await assert.rejects(
+        runConnectHelper(['wait', '--timeout', '5'], {
+          homeDir: tmpHome,
+          fetchImpl: mockFetchPlaceholder,
+          pollIntervalMs: 20,
+        }),
+        /Device authorization returned empty or invalid API key/
+      );
+
+      const mockFetchSecretWs = async (url) => {
+        if (url.endsWith('/v1/auth/device/start')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              device_code: 'dc_secret_ws',
+              user_code: 'SECR-1234',
+              verification_uri: 'https://memoreal.kolivri.com/connect',
+              verification_uri_complete: 'https://memoreal.kolivri.com/connect?code=SECR-1234',
+              expires_in: 300,
+              interval: 0.05,
+            }),
+          };
+        }
+        if (url.endsWith('/v1/auth/device/poll')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: 'approved',
+              api_key: 'mem_dev_valid_key_12345',
+              workspace: {
+                id: 'ws_safe_id',
+                name: 'Engineering Team',
+                api_key: 'mem_dev_leaked_key_999',
+                token: 'secret_token_val',
+                auth: 'Bearer token',
+                sub: {
+                  password: 'pass',
+                  safe_field: 'ok',
+                  leaked: 'mem_live_leaked_inner_key',
+                },
+              },
+            }),
+          };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      await runConnectHelper(['start'], {
+        homeDir: tmpHome,
+        fetchImpl: mockFetchSecretWs,
+        openBrowser: false,
+      });
+
+      const waitRes = await runConnectHelper(['wait', '--timeout', '5'], {
+        homeDir: tmpHome,
+        fetchImpl: mockFetchSecretWs,
+        pollIntervalMs: 20,
+      });
+
+      assert.equal(waitRes.status, 'connected');
+      assert.ok(waitRes.workspace);
+      assert.equal(waitRes.workspace.id, 'ws_safe_id');
+      assert.equal(waitRes.workspace.name, 'Engineering Team');
+      assert.equal('api_key' in waitRes.workspace, false, 'api_key must be stripped from workspace');
+      assert.equal('token' in waitRes.workspace, false, 'token must be stripped from workspace');
+      assert.equal('auth' in waitRes.workspace, false, 'auth must be stripped from workspace');
+      assert.equal(waitRes.workspace.sub.safe_field, 'ok');
+      assert.equal('password' in waitRes.workspace.sub, false, 'password must be stripped from sub');
+      assert.equal('leaked' in waitRes.workspace.sub, false, 'leaked mem_ key must be stripped from sub');
+
+      const memorealDir = path.join(tmpHome, '.memoreal');
+      const memoriaDir = path.join(tmpHome, '.memoria');
+      fs.mkdirSync(memorealDir, { recursive: true });
+      fs.mkdirSync(memoriaDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(memorealDir, 'config.env'),
+        '# MEMOREAL_API_KEY=mem_dev_your_key_here\n# export MEMORIA_API_KEY=mem_dev_your_key_here\n'
+      );
+      fs.writeFileSync(
+        path.join(memoriaDir, 'config.env'),
+        '# MEMOREAL_API_KEY=mem_dev_your_key_here\n# export MEMORIA_API_KEY=mem_dev_your_key_here\n'
+      );
+
+      const statusRes = await runConnectHelper(['status'], {
+        homeDir: tmpHome,
+      });
+      assert.equal(statusRes.status, 'not_started', 'status must be not_started when config.env only contains comments/placeholders');
     });
   });
 });

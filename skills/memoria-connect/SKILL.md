@@ -31,34 +31,57 @@ If the user chooses `Skip for this session`, acknowledge politely and continue t
 
 ---
 
-### Step 2: Device Pairing & Verification Card (Primary MCP Path)
+### Step 2: Device Pairing & Verification Card
 
 When the user chooses `Connect in 1 Click via Google / Browser (Recommended)`:
+
+Auto-detect the current IDE environment:
+- If running in OpenCode or `OPENCODE_SESSION_ID` is set: `tool: "opencode"`, `client_name: "OpenCode"`
+- If running in Cursor: `tool: "cursor"`, `client_name: "Cursor"`
+- If running in Claude Code: `tool: "claude-code"`, `client_name: "Claude Code"`
+- Never hardcode "claude-code" when running in OpenCode.
+
+#### Path A — `connect_account` MCP tool available (stdio MCP)
 
 1. Call the `connect_account` MCP tool:
    ```json
    {
      "action": "start",
-     "tool": "claude-code",
-     "client_name": "Claude Code",
+     "tool": "<detected-tool>",
+     "client_name": "<Detected IDE>",
      "open_browser": true
    }
    ```
 2. The tool starts background polling, attempts to open the default system browser, and returns `status: "waiting_for_browser"` with `user_code`, `verification_uri`, and `verification_uri_complete`.
-3. Display the clickable verification link in chat:
-   - Link: `verification_uri_complete` (or `verification_uri` with code `user_code`)
-4. Immediately present the Step 2 interactive verification card:
+3. Immediately output the clickable `verification_uri_complete` link and `user_code` in chat, noting that terminal/CLI IDEs (such as OpenCode CLI and Claude Code) complete automatically via device polling so no `opencode://` browser redirect is needed.
+4. Immediately call `connect_account({ action: "wait", wait_timeout_sec: 120 })` in the next tool call (do NOT block on `"I clicked Authorize — Verify"` first; only show `"I clicked Authorize — Verify"` via `AskUserQuestion` / `question` if `wait` times out with `status: "waiting_for_browser"`).
+5. If `connect_account` returns `status: "connected"`, the session credentials and IDE configs have been hot-reloaded automatically. Proceed directly to Step 3.
+6. If `wait` times out with `status: "waiting_for_browser"`, present the Step 2 interactive verification card via `AskUserQuestion` (in Claude Code) or `question` (in OpenCode & Cursor):
    - **Prompt**: "Authorize Memoreal in your browser to complete pairing, then click below to verify."
    - **Choices**:
      - `I clicked Authorize — Verify`
-5. When the user confirms `I clicked Authorize — Verify`, call:
+   When the user confirms `I clicked Authorize — Verify`, call:
    ```json
    {
      "action": "status"
    }
    ```
-6. If `connect_account` returns `status: "connected"`, the session credentials and IDE configs have been hot-reloaded automatically. Proceed to Step 3.
-7. If the status is still `waiting_for_browser`, notify the user and offer `I clicked Authorize — Verify` once more.
+   If `connect_account` returns `status: "connected"`, proceed to Step 3. If still waiting, offer verification once more.
+
+#### Path B — OpenCode Remote HTTP MCP / Safe CLI Helper (when `connect_account` MCP tool is not loaded)
+
+When using remote HTTP MCP in OpenCode or when the `connect_account` MCP tool is not loaded:
+
+1. Run the safe helper via Bash:
+   ```bash
+   HELPER="${MEMOREAL_HOME:-$HOME}/.memoreal/bin/memoreal-connect-helper.mjs"; [ -f "$HELPER" ] || HELPER="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/bin/memoreal-connect-helper.mjs"; node "$HELPER" start
+   ```
+2. Display `verification_uri_complete` and `user_code` in chat immediately, noting that terminal/CLI IDEs complete automatically via device polling so no `opencode://` browser redirect is needed.
+3. Immediately run the helper `wait` command via Bash:
+   ```bash
+   HELPER="${MEMOREAL_HOME:-$HOME}/.memoreal/bin/memoreal-connect-helper.mjs"; [ -f "$HELPER" ] || HELPER="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/bin/memoreal-connect-helper.mjs"; node "$HELPER" wait --timeout 180
+   ```
+   When it outputs `"status": "connected"`, `config.env` (`0600`) and `~/.config/opencode/opencode.json` (`headers.Authorization`) are already updated with zero secrets echoed to stdout — proceed directly to Step 3!
 
 ---
 
@@ -91,9 +114,21 @@ AUTH_FILE="$MEMOREAL_DIR/.device_auth.json"
 touch "$AUTH_FILE" && chmod 0600 "$AUTH_FILE"
 
 # 1. Start device authorization
+DETECTED_TOOL="claude-code"
+DETECTED_CLIENT="Claude Code"
+if [ -n "${OPENCODE_SESSION_ID:-}${OPENCODE:-}${OPENCODE_CONFIG_DIR:-}" ]; then
+  DETECTED_TOOL="opencode"
+  DETECTED_CLIENT="OpenCode"
+elif [ -n "${CURSOR_TRACE_ID:-}" ]; then
+  DETECTED_TOOL="cursor"
+  DETECTED_CLIENT="Cursor"
+elif [ -n "${CODEX_SANDBOX:-}${CODEX_HOME:-}" ]; then
+  DETECTED_TOOL="codex"
+  DETECTED_CLIENT="Codex"
+fi
 START_PAYLOAD=$(curl -sS --proto =https --tlsv1.2 --max-time 15 -X POST "$API_URL/v1/auth/device/start" \
   -H "Content-Type: application/json" \
-  -d '{"client_name":"Claude Code","tool":"claude-code"}')
+  -d "{\"client_name\":\"$DETECTED_CLIENT\",\"tool\":\"$DETECTED_TOOL\"}")
 
 PARSED=$(node -e '
   const p = JSON.parse(process.argv[1]);
