@@ -1,7 +1,7 @@
 ---
 name: memoreal-sync
 description: Sync Claude Code conversations, plans, and tasks into Memoreal long-term memory.
-argument-hint: [--verbose | --dry-run | --reset | --project <name>]
+argument-hint: "[--verbose | --dry-run | --reset | --project <name>]"
 allowed-tools: Bash
 context: fork
 ---

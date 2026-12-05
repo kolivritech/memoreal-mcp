@@ -150,3 +150,105 @@ test('llms-install.md exists and satisfies specification and privacy constraints
   const phoneRegex = /(\+972|05\d-?\d{7})/g;
   assert.equal(content.match(phoneRegex), null, 'llms-install.md must not contain phone numbers');
 });
+
+test('all 5 skills/*/SKILL.md files have valid YAML frontmatter with quoted bracket argument-hints', () => {
+  const expectedSkills = [
+    'memoreal-connect',
+    'memoreal-doctor',
+    'memoreal-sync',
+    'memoreal-sync-code',
+    'memoreal-wrap-up',
+  ];
+
+  const skillsRoot = path.resolve('skills');
+  const discoveredSkills = fs
+    .readdirSync(skillsRoot, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => entry.name)
+    .sort();
+
+  assert.deepEqual(
+    discoveredSkills,
+    expectedSkills,
+    'skills/ directory set must match the 5 expected skills so no skill is silently skipped'
+  );
+
+  for (const skillDir of discoveredSkills) {
+    const skillPath = path.join(skillsRoot, skillDir, 'SKILL.md');
+    assert.ok(fs.existsSync(skillPath), `skills/${skillDir}/SKILL.md must exist`);
+
+    const content = fs.readFileSync(skillPath, 'utf8');
+    const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+    assert.ok(fmMatch, `skills/${skillDir}/SKILL.md must start with YAML frontmatter (--- ... ---)`);
+
+    const frontmatter = fmMatch[1];
+    const nameMatch = frontmatter.match(/^name:\s*(.+)$/m);
+    assert.ok(nameMatch, `skills/${skillDir}/SKILL.md must declare name in frontmatter`);
+    assert.equal(nameMatch[1].trim().replace(/^["']|["']$/g, ''), skillDir, `skills/${skillDir}/SKILL.md name must match directory name`);
+
+    const descMatch = frontmatter.match(/^description:\s*(.+)$/m);
+    assert.ok(descMatch && descMatch[1].trim().length > 0, `skills/${skillDir}/SKILL.md must have a non-empty description`);
+
+    const hintMatch = frontmatter.match(/^argument-hint:\s*(.+)$/m);
+    if (hintMatch) {
+      const rawHint = hintMatch[1].trim();
+      if (rawHint.includes('[') || rawHint.includes(']')) {
+        assert.match(
+          rawHint,
+          /^"([^"\\]|\\.)*"$/,
+          `skills/${skillDir}/SKILL.md argument-hint containing brackets must be cleanly double-quoted with no unescaped inner quotes`
+        );
+      }
+    }
+  }
+});
+
+test('gemini-extension.json matches Google Gemini CLI extension schema and package.json', () => {
+  const repoRoot = path.resolve('.');
+  const extPath = path.join(repoRoot, 'gemini-extension.json');
+  const pkgPath = path.join(repoRoot, 'package.json');
+  assert.ok(fs.existsSync(extPath), 'gemini-extension.json must exist at repo root');
+
+  const ext = JSON.parse(fs.readFileSync(extPath, 'utf8'));
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+
+  assert.equal(ext.name, 'memoreal-mcp', 'gemini-extension.json name must be memoreal-mcp');
+  assert.match(ext.name, /^[a-z0-9-]+$/, 'gemini-extension.json name must match /^[a-z0-9-]+$/');
+  assert.equal(ext.version, pkg.version, 'gemini-extension.json version must match package.json version');
+  assert.ok(typeof ext.description === 'string' && ext.description.trim().length > 0, 'gemini-extension.json description must be non-empty');
+
+  assert.ok(ext.mcpServers && typeof ext.mcpServers === 'object', 'mcpServers must be an object');
+  for (const key of Object.keys(ext.mcpServers)) {
+    assert.ok(!key.includes('_'), `mcpServers key "${key}" must not contain underscores`);
+  }
+  const server = ext.mcpServers.memoreal;
+  assert.ok(server && typeof server === 'object', 'mcpServers.memoreal must exist');
+  assert.equal('trust' in server, false, 'mcpServers.memoreal must not contain a trust property');
+  assert.equal(server.command, 'node', 'mcpServers.memoreal.command must be node');
+  assert.equal(server.cwd, '${workspacePath}', 'mcpServers.memoreal.cwd must be ${workspacePath}');
+  assert.ok(Array.isArray(server.args) && server.args.length > 0, 'mcpServers.memoreal.args must be a non-empty array');
+  const joinedArgs = server.args.join(' ');
+  assert.ok(joinedArgs.includes('src') && joinedArgs.includes('server.mjs'), 'mcpServers.memoreal.args must reference src and server.mjs');
+  const resolvedEntry = server.args[0]
+    .replaceAll('${extensionPath}', repoRoot)
+    .replaceAll('${/}', path.sep);
+  assert.ok(fs.existsSync(resolvedEntry), `Resolved entrypoint ${resolvedEntry} must exist on disk`);
+
+  assert.ok(Array.isArray(ext.settings), 'gemini-extension.json settings must be an array');
+  const expectedSettings = [
+    { envVar: 'MEMOREAL_API_KEY', sensitive: true },
+    { envVar: 'MEMOREAL_NAMESPACE', sensitive: false },
+    { envVar: 'MEMOREAL_API_URL', sensitive: false },
+  ];
+  for (const expected of expectedSettings) {
+    const entry = ext.settings.find(s => s.envVar === expected.envVar);
+    assert.ok(entry, `settings must include ${expected.envVar}`);
+    assert.equal(entry.sensitive, expected.sensitive, `${expected.envVar} setting must have sensitive: ${expected.sensitive}`);
+  }
+  for (const setting of ext.settings) {
+    assert.ok(typeof setting.name === 'string' && setting.name.trim().length > 0, `setting ${setting.envVar} must have a non-empty name`);
+    assert.ok(typeof setting.description === 'string' && setting.description.trim().length > 0, `setting ${setting.envVar} must have a non-empty description`);
+  }
+
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes('gemini-extension.json'), 'package.json files must include gemini-extension.json');
+});

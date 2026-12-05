@@ -29,6 +29,7 @@
     "manifest.json",
     "mcp.json",
     "server.json",
+    "gemini-extension.json",
     "glama.json",
     "smithery.yaml",
     "action.yml",

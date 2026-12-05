@@ -1,0 +1,32 @@
+{
+  "name": "memoreal-mcp",
+  "version": "1.1.1",
+  "description": "32 MCP tools for deterministic long-term memory and polyglot AST code intelligence in Gemini CLI (12.9 ms recall, 0 LLM write fees, free memory uploads).",
+  "settings": [
+    {
+      "name": "Memoreal API Key",
+      "description": "Optional at install time: connect in 1 click via browser OAuth (connect_account) or paste a key from https://memoreal.kolivri.com/register.",
+      "envVar": "MEMOREAL_API_KEY",
+      "sensitive": true
+    },
+    {
+      "name": "Memoreal Namespace",
+      "description": "Optional default workspace or project namespace (auto-derived from repository manifests when omitted).",
+      "envVar": "MEMOREAL_NAMESPACE",
+      "sensitive": false
+    },
+    {
+      "name": "Memoreal API URL",
+      "description": "Optional Memoreal Cloud API base URL (defaults to https://memoreal.kolivri.com).",
+      "envVar": "MEMOREAL_API_URL",
+      "sensitive": false
+    }
+  ],
+  "mcpServers": {
+    "memoreal": {
+      "command": "node",
+      "args": ["${extensionPath}${/}src${/}server.mjs"],
+      "cwd": "${workspacePath}"
+    }
+  }
+}
