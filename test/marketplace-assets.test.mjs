@@ -160,8 +160,21 @@ test('all 5 skills/*/SKILL.md files have valid YAML frontmatter with quoted brac
     'memoreal-wrap-up',
   ];
 
-  for (const skillDir of expectedSkills) {
-    const skillPath = path.resolve('skills', skillDir, 'SKILL.md');
+  const skillsRoot = path.resolve('skills');
+  const discoveredSkills = fs
+    .readdirSync(skillsRoot, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => entry.name)
+    .sort();
+
+  assert.deepEqual(
+    discoveredSkills,
+    expectedSkills,
+    'skills/ directory set must match the 5 expected skills so no skill is silently skipped'
+  );
+
+  for (const skillDir of discoveredSkills) {
+    const skillPath = path.join(skillsRoot, skillDir, 'SKILL.md');
     assert.ok(fs.existsSync(skillPath), `skills/${skillDir}/SKILL.md must exist`);
 
     const content = fs.readFileSync(skillPath, 'utf8');
@@ -182,8 +195,8 @@ test('all 5 skills/*/SKILL.md files have valid YAML frontmatter with quoted brac
       if (rawHint.includes('[') || rawHint.includes(']')) {
         assert.match(
           rawHint,
-          /^".*"$/,
-          `skills/${skillDir}/SKILL.md argument-hint containing brackets must be double-quoted for strict YAML parsers`
+          /^"([^"\\]|\\.)*"$/,
+          `skills/${skillDir}/SKILL.md argument-hint containing brackets must be cleanly double-quoted with no unescaped inner quotes`
         );
       }
     }
@@ -191,8 +204,9 @@ test('all 5 skills/*/SKILL.md files have valid YAML frontmatter with quoted brac
 });
 
 test('gemini-extension.json matches Google Gemini CLI extension schema and package.json', () => {
-  const extPath = path.resolve('gemini-extension.json');
-  const pkgPath = path.resolve('package.json');
+  const repoRoot = path.resolve('.');
+  const extPath = path.join(repoRoot, 'gemini-extension.json');
+  const pkgPath = path.join(repoRoot, 'package.json');
   assert.ok(fs.existsSync(extPath), 'gemini-extension.json must exist at repo root');
 
   const ext = JSON.parse(fs.readFileSync(extPath, 'utf8'));
@@ -211,14 +225,30 @@ test('gemini-extension.json matches Google Gemini CLI extension schema and packa
   assert.ok(server && typeof server === 'object', 'mcpServers.memoreal must exist');
   assert.equal('trust' in server, false, 'mcpServers.memoreal must not contain a trust property');
   assert.equal(server.command, 'node', 'mcpServers.memoreal.command must be node');
+  assert.equal(server.cwd, '${workspacePath}', 'mcpServers.memoreal.cwd must be ${workspacePath}');
   assert.ok(Array.isArray(server.args) && server.args.length > 0, 'mcpServers.memoreal.args must be a non-empty array');
   const joinedArgs = server.args.join(' ');
   assert.ok(joinedArgs.includes('src') && joinedArgs.includes('server.mjs'), 'mcpServers.memoreal.args must reference src and server.mjs');
+  const resolvedEntry = server.args[0]
+    .replaceAll('${extensionPath}', repoRoot)
+    .replaceAll('${/}', path.sep);
+  assert.ok(fs.existsSync(resolvedEntry), `Resolved entrypoint ${resolvedEntry} must exist on disk`);
 
   assert.ok(Array.isArray(ext.settings), 'gemini-extension.json settings must be an array');
-  const apiKeySetting = ext.settings.find(s => s.envVar === 'MEMOREAL_API_KEY');
-  assert.ok(apiKeySetting, 'settings must include MEMOREAL_API_KEY');
-  assert.equal(apiKeySetting.sensitive, true, 'MEMOREAL_API_KEY setting must have sensitive: true');
+  const expectedSettings = [
+    { envVar: 'MEMOREAL_API_KEY', sensitive: true },
+    { envVar: 'MEMOREAL_NAMESPACE', sensitive: false },
+    { envVar: 'MEMOREAL_API_URL', sensitive: false },
+  ];
+  for (const expected of expectedSettings) {
+    const entry = ext.settings.find(s => s.envVar === expected.envVar);
+    assert.ok(entry, `settings must include ${expected.envVar}`);
+    assert.equal(entry.sensitive, expected.sensitive, `${expected.envVar} setting must have sensitive: ${expected.sensitive}`);
+  }
+  for (const setting of ext.settings) {
+    assert.ok(typeof setting.name === 'string' && setting.name.trim().length > 0, `setting ${setting.envVar} must have a non-empty name`);
+    assert.ok(typeof setting.description === 'string' && setting.description.trim().length > 0, `setting ${setting.envVar} must have a non-empty description`);
+  }
 
   assert.ok(Array.isArray(pkg.files) && pkg.files.includes('gemini-extension.json'), 'package.json files must include gemini-extension.json');
 });
