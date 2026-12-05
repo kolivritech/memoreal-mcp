@@ -1,7 +1,7 @@
 ---
 name: memoreal-sync-code
 description: Index the current project's code into Memoreal for search and explanation.
-argument-hint: [--depth shallow|deep|full] [--lang rust,ts,python]
+argument-hint: "[--depth shallow|deep|full] [--lang rust,ts,python]"
 allowed-tools: Bash
 context: fork
 ---

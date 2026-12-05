@@ -150,3 +150,75 @@ test('llms-install.md exists and satisfies specification and privacy constraints
   const phoneRegex = /(\+972|05\d-?\d{7})/g;
   assert.equal(content.match(phoneRegex), null, 'llms-install.md must not contain phone numbers');
 });
+
+test('all 5 skills/*/SKILL.md files have valid YAML frontmatter with quoted bracket argument-hints', () => {
+  const expectedSkills = [
+    'memoreal-connect',
+    'memoreal-doctor',
+    'memoreal-sync',
+    'memoreal-sync-code',
+    'memoreal-wrap-up',
+  ];
+
+  for (const skillDir of expectedSkills) {
+    const skillPath = path.resolve('skills', skillDir, 'SKILL.md');
+    assert.ok(fs.existsSync(skillPath), `skills/${skillDir}/SKILL.md must exist`);
+
+    const content = fs.readFileSync(skillPath, 'utf8');
+    const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+    assert.ok(fmMatch, `skills/${skillDir}/SKILL.md must start with YAML frontmatter (--- ... ---)`);
+
+    const frontmatter = fmMatch[1];
+    const nameMatch = frontmatter.match(/^name:\s*(.+)$/m);
+    assert.ok(nameMatch, `skills/${skillDir}/SKILL.md must declare name in frontmatter`);
+    assert.equal(nameMatch[1].trim().replace(/^["']|["']$/g, ''), skillDir, `skills/${skillDir}/SKILL.md name must match directory name`);
+
+    const descMatch = frontmatter.match(/^description:\s*(.+)$/m);
+    assert.ok(descMatch && descMatch[1].trim().length > 0, `skills/${skillDir}/SKILL.md must have a non-empty description`);
+
+    const hintMatch = frontmatter.match(/^argument-hint:\s*(.+)$/m);
+    if (hintMatch) {
+      const rawHint = hintMatch[1].trim();
+      if (rawHint.includes('[') || rawHint.includes(']')) {
+        assert.match(
+          rawHint,
+          /^".*"$/,
+          `skills/${skillDir}/SKILL.md argument-hint containing brackets must be double-quoted for strict YAML parsers`
+        );
+      }
+    }
+  }
+});
+
+test('gemini-extension.json matches Google Gemini CLI extension schema and package.json', () => {
+  const extPath = path.resolve('gemini-extension.json');
+  const pkgPath = path.resolve('package.json');
+  assert.ok(fs.existsSync(extPath), 'gemini-extension.json must exist at repo root');
+
+  const ext = JSON.parse(fs.readFileSync(extPath, 'utf8'));
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+
+  assert.equal(ext.name, 'memoreal-mcp', 'gemini-extension.json name must be memoreal-mcp');
+  assert.match(ext.name, /^[a-z0-9-]+$/, 'gemini-extension.json name must match /^[a-z0-9-]+$/');
+  assert.equal(ext.version, pkg.version, 'gemini-extension.json version must match package.json version');
+  assert.ok(typeof ext.description === 'string' && ext.description.trim().length > 0, 'gemini-extension.json description must be non-empty');
+
+  assert.ok(ext.mcpServers && typeof ext.mcpServers === 'object', 'mcpServers must be an object');
+  for (const key of Object.keys(ext.mcpServers)) {
+    assert.ok(!key.includes('_'), `mcpServers key "${key}" must not contain underscores`);
+  }
+  const server = ext.mcpServers.memoreal;
+  assert.ok(server && typeof server === 'object', 'mcpServers.memoreal must exist');
+  assert.equal('trust' in server, false, 'mcpServers.memoreal must not contain a trust property');
+  assert.equal(server.command, 'node', 'mcpServers.memoreal.command must be node');
+  assert.ok(Array.isArray(server.args) && server.args.length > 0, 'mcpServers.memoreal.args must be a non-empty array');
+  const joinedArgs = server.args.join(' ');
+  assert.ok(joinedArgs.includes('src') && joinedArgs.includes('server.mjs'), 'mcpServers.memoreal.args must reference src and server.mjs');
+
+  assert.ok(Array.isArray(ext.settings), 'gemini-extension.json settings must be an array');
+  const apiKeySetting = ext.settings.find(s => s.envVar === 'MEMOREAL_API_KEY');
+  assert.ok(apiKeySetting, 'settings must include MEMOREAL_API_KEY');
+  assert.equal(apiKeySetting.sensitive, true, 'MEMOREAL_API_KEY setting must have sensitive: true');
+
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes('gemini-extension.json'), 'package.json files must include gemini-extension.json');
+});
