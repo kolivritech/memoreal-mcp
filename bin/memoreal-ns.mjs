@@ -53,7 +53,7 @@ function resolveClientVersion() {
       if (parsed?.version) return String(parsed.version)
     }
   } catch {}
-  return "1.1.1"
+  return "1.1.3"
 }
 
 export const MEMOREAL_CLIENT_VERSION = resolveClientVersion()
