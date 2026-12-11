@@ -46,6 +46,27 @@ const PACKAGE_VERSION = (() => {
   return '1.1.1';
 })();
 
+export const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+export const MAX_RETRIES = 4;
+export const BACKOFF_BASE_MS = 250;
+
+export function isTransientError(err) {
+  if (!err) return false;
+  const status = err.status ?? err.statusCode;
+  if (Number.isInteger(status)) {
+    return RETRYABLE_STATUSES.has(status);
+  }
+  const match = String(err.message || err).match(/\((\d{3})\)/);
+  if (match) {
+    return RETRYABLE_STATUSES.has(Number(match[1]));
+  }
+  return true;
+}
+
+export function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export function shouldAutoLaunchCliWizard({
   argv = [],
   stdinIsTTY = false,
@@ -216,52 +237,78 @@ export function createMemorealMcpService(options = {}) {
       reqHeaders['x-memoreal-namespace'] = migrationInfo.namespace;
     }
 
-    const response = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers: reqHeaders,
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: `mem_${Date.now()}`,
-        method,
-        params,
-      }),
-      signal: AbortSignal.timeout(requestTimeoutMs),
+    const body = JSON.stringify({
+      jsonrpc: '2.0',
+      id: `mem_${Date.now()}`,
+      method,
+      params,
     });
 
-    const responseText = await response.text();
-    let payload = {};
-    if (responseText) {
+    let lastError;
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      let response;
       try {
-        payload = JSON.parse(responseText);
-      } catch {
-        payload = { raw: responseText };
+        response = await fetchImpl(endpoint, {
+          method: 'POST',
+          headers: reqHeaders,
+          body,
+          signal: AbortSignal.timeout(requestTimeoutMs),
+        });
+      } catch (err) {
+        if (attempt < MAX_RETRIES && isTransientError(err)) {
+          lastError = err;
+          await sleepMs(BACKOFF_BASE_MS * 2 ** attempt);
+          continue;
+        }
+        throw err;
       }
-    }
 
-    if (!response.ok) {
-      const detail =
-        payload?.error?.message ||
-        payload?.error ||
-        payload?.message ||
-        responseText ||
-        'Request failed';
-      if (response.status === 401) {
-        if (!overrideKey && runtimePairedApiKey) runtimePairedApiKey = '';
-        throw new Error(
-          'Memoreal Cloud API error (401): ' +
-            detail +
-            '. Missing Memoreal API key: set MEMOREAL_API_KEY or reconnect. ' +
-            POLITE_ONBOARDING_ACTION
-        );
+      const responseText = await response.text();
+      let payload = {};
+      if (responseText) {
+        try {
+          payload = JSON.parse(responseText);
+        } catch {
+          payload = { raw: responseText };
+        }
       }
-      throw new Error(`Memoreal Cloud API error (${response.status}): ${detail}`);
-    }
 
-    if (payload?.error) {
-      throw new Error(payload.error.message || 'Memoreal Cloud RPC error');
-    }
+      if (!response.ok) {
+        const detail =
+          payload?.error?.message ||
+          payload?.error ||
+          payload?.message ||
+          responseText ||
+          'Request failed';
+        if (response.status === 401 || response.status === 403) {
+          if (response.status === 401 && !overrideKey && runtimePairedApiKey) {
+            runtimePairedApiKey = '';
+          }
+          throw new Error(
+            `Memoreal Cloud API error (${response.status}): ${detail}` +
+              (response.status === 401
+                ? '. Missing Memoreal API key: set MEMOREAL_API_KEY or reconnect. ' +
+                  POLITE_ONBOARDING_ACTION
+                : '')
+          );
+        }
+        if (RETRYABLE_STATUSES.has(response.status) && attempt < MAX_RETRIES) {
+          lastError = new Error(
+            `Memoreal Cloud API error (${response.status}): ${detail}`
+          );
+          await sleepMs(BACKOFF_BASE_MS * 2 ** attempt);
+          continue;
+        }
+        throw new Error(`Memoreal Cloud API error (${response.status}): ${detail}`);
+      }
 
-    return payload?.result ?? payload;
+      if (payload?.error) {
+        throw new Error(payload.error.message || 'Memoreal Cloud RPC error');
+      }
+
+      return payload?.result ?? payload;
+    }
+    throw lastError ?? new Error('Memoreal Cloud RPC error: retries exhausted');
   }
 
   const wizard = createConnectWizardController({
